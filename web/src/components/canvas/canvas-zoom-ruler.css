@@ -1,0 +1,33 @@
+.canvas-zoom-ruler {
+    position: absolute;
+    top: 6px;
+    left: 50%;
+    width: min(340px, calc(100% - 40px));
+    height: 52px;
+    pointer-events: none;
+    user-select: none;
+    opacity: 0;
+    transform: translate(-50%, -3px);
+    transition: opacity 220ms ease-out, transform 160ms ease-out;
+    font-variant-numeric: tabular-nums;
+    contain: layout style;
+}
+.canvas-zoom-ruler[data-visible="true"] { opacity: 1; transform: translate(-50%, 0); transition-duration: 100ms, 160ms; }
+.canvas-zoom-ruler__track { position: absolute; inset: 0 20px; }
+.canvas-zoom-ruler__ticks { position: absolute; bottom: 0; overflow: visible; }
+.canvas-zoom-ruler__limit { position: absolute; left: 28%; bottom: 1px; height: 16px; }
+.canvas-zoom-ruler__limit span { position: absolute; left: 5px; bottom: 15px; white-space: nowrap; font-size: 9px; }
+.canvas-zoom-ruler__limit i { display: block; height: 100%; width: 1px; background: currentColor; }
+.canvas-zoom-ruler__limit i::before { content: ""; position: absolute; top: -2px; left: -1.5px; width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
+.canvas-zoom-ruler__limit[data-at-limit="true"] i { box-shadow: 0 0 5px currentColor; }
+.canvas-zoom-ruler__pointer { position: absolute; bottom: 1px; height: 20px; }
+.canvas-zoom-ruler__pointer > span { position: absolute; bottom: 24px; left: 0; transform: translateX(-50%); padding: 1px 6px; border: 1px solid; border-radius: 12px; font-size: 11px; line-height: 16px; font-weight: 600; white-space: nowrap; }
+.canvas-zoom-ruler__pointer > i { display: block; width: 2px; height: 100%; background: currentColor; box-shadow: 0 0 5px currentColor; }
+.canvas-zoom-ruler[data-compact="true"] { top: 64px; width: 190px; height: 42px; }
+.canvas-zoom-ruler[data-compact="true"] .canvas-zoom-ruler__track { inset-inline: 16px; }
+.canvas-zoom-ruler[data-compact="true"] .canvas-zoom-ruler__pointer { height: 15px; }
+.canvas-zoom-ruler[data-compact="true"] .canvas-zoom-ruler__pointer > span { bottom: 21px; font-size: 10px; line-height: 14px; padding: 0 5px; }
+.canvas-zoom-ruler[data-compact="true"] .canvas-zoom-ruler__ticks { height: 15px; }
+.canvas-zoom-ruler[data-compact="true"] .canvas-zoom-ruler__limit { height: 11px; }
+@media (max-width: 1400px) { .canvas-zoom-ruler { top: 64px; } }
+@media (prefers-reduced-motion: reduce) { .canvas-zoom-ruler, .canvas-zoom-ruler[data-visible="true"] { transition: none; } }

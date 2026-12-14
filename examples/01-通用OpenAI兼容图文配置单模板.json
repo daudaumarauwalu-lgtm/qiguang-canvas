@@ -1,0 +1,46 @@
+{
+  // 支持 // 注释！群友导入时会自动跳过注释，且绝不会覆盖他们已填好的 API Key。
+  "schemaVersion": 1,
+  "name": "通用 OpenAI 兼容图文渠道配置单（示例模板 1）",
+  "updateSettings": {
+    "githubRepo": "",
+    "fallbackDownloadUrl": "",
+    "fallbackNotice": "如 GitHub 下载较慢，可前往群文件或备用网盘下载最新版「栖光画境」。"
+  },
+  "channels": [
+    {
+      // 如果要给官方预留渠道推送升级，请保持 id 为 "qiguang-official" 不变
+      "id": "qiguang-official",
+      "name": "栖光官方渠道（示例）",
+      "description": "这是示例配置单，导入后会与用户电脑里现有的栖光官方渠道合并更新，但不会覆盖用户自己填好的 API Key。",
+      "builtIn": true,
+      "enabled": true,
+      // 改成你中转站的域名（通常不带 /v1，软件会自动拼接 /v1）
+      "baseUrl": "https://api.openai.com",
+      // 分享给群友的配置单，这里务必留空 ""
+      "apiKey": "",
+      "apiFormat": "openai",
+      "timeoutMs": 120000,
+      "models": [
+        {
+          "name": "gpt-image-1",
+          "displayName": "GPT-Image-1 生图",
+          "capability": "image",
+          "protocol": "openai"
+        },
+        {
+          "name": "gpt-4o",
+          "displayName": "GPT-4o（画布对话/反推提示词）",
+          "capability": "text",
+          "protocol": "openai"
+        },
+        {
+          "name": "tts-1",
+          "displayName": "TTS-1 语音配音",
+          "capability": "audio",
+          "protocol": "openai"
+        }
+      ]
+    }
+  ]
+}

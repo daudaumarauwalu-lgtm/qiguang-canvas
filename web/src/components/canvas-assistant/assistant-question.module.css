@@ -1,0 +1,29 @@
+
+.panel {
+    flex-shrink: 0;
+    margin: 12px 20px;
+    overflow: hidden;
+    border: 1px solid color-mix(in srgb, var(--agent-accent) 50%, var(--agent-border));
+    border-radius: 16px;
+    background: var(--agent-card);
+    box-shadow: 0 6px 24px color-mix(in srgb, var(--agent-text) 12%, transparent);
+    color: var(--agent-text);
+    font-size: 14px;
+    line-height: 1.5;
+}
+.header { display: flex; align-items: center; gap: 8px; padding: 12px 16px; color: var(--agent-accent); background: color-mix(in srgb, var(--agent-accent) 9%, var(--agent-solid)); }
+.header span { margin-left: auto; font-size: 12px; color: var(--agent-muted); }
+.body { min-width: 0; max-height: 32vh; overflow-y: auto; overscroll-behavior: contain; margin: 0; padding: 14px 16px; border: 0; display: grid; gap: 10px; }
+.question { margin: 0 0 4px; white-space: pre-wrap; }
+.option { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--agent-border); border-radius: 10px; cursor: pointer; }
+.option:has(input:checked) { border-color: var(--agent-accent); background: color-mix(in srgb, var(--agent-accent) 8%, transparent); }
+.option input { margin-top: 4px; accent-color: var(--agent-accent); flex-shrink: 0; }
+.description { display: block; margin-top: 3px; color: var(--agent-muted); font-size: 12px; }
+.answer { width: 100%; min-height: 64px; box-sizing: border-box; resize: vertical; border: 1px solid var(--agent-border); border-radius: 10px; background: transparent; padding: 10px; color: inherit; font: inherit; }
+.footer { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--agent-border); }
+.skip { border: 0; border-radius: 8px; background: transparent; color: var(--agent-text); padding: 8px 18px; font: inherit; }
+.skip:hover { background: color-mix(in srgb, var(--agent-text) 6%, transparent); }
+.skip:disabled { opacity: .45; }
+.submit { border: 0; border-radius: 8px; background: var(--agent-accent); color: var(--agent-solid); padding: 8px 18px; font: inherit; font-weight: 600; }
+.submit:disabled { opacity: .45; }
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

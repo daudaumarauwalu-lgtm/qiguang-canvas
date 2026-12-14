@@ -1,0 +1,49 @@
+/* The approved media overlay stays white on video in both canvas themes. */
+.controls { position: absolute; inset: 0; z-index: 20; pointer-events: none; color: #eee; font-family: Arial, "Microsoft YaHei", sans-serif; container-type: inline-size; }
+.controls button, .controls input { pointer-events: auto; }
+.layer { position: absolute; inset: 0; }
+.controls[data-shown="false"] .layer { visibility: hidden; }
+.reveal { position: absolute; inset: 0; width: 100%; height: 100%; background: transparent; border: 0; }
+.shade { position: absolute; inset: 0; background: linear-gradient(to top, #0008, transparent 29%); }
+.button { display: grid; place-items: center; flex-shrink: 0; width: 25px; height: 30px; border: 0; border-radius: 4px; padding: 0; color: inherit; background: transparent; cursor: pointer; }
+.button:hover { background: #ffffff1a; color: #fff; }
+.button:focus-visible, .controls input:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.button svg { width: 18px; height: 18px; stroke-width: 1.8; }
+.play svg { stroke-width: 1.1; }
+.topSound { position: absolute; top: 13px; left: 16px; z-index: 1; }
+.bar { position: absolute; bottom: 10px; left: 10px; right: 10px; display: flex; align-items: center; gap: 14px; height: 30px; pointer-events: auto; }
+.time { font-size: 16px; font-weight: 500; line-height: 1; white-space: nowrap; font-variant-numeric: tabular-nums; text-shadow: 0 1px 3px #0006; }
+.seek { appearance: none; height: 20px; min-width: 0; width: 100%; flex: 1; padding: 0; margin: 0; background: transparent; --rail: 3px; --thumb: 14px; border: 0; cursor: pointer; }
+.seek:disabled { cursor: default; opacity: .5; }
+.seek::-webkit-slider-runnable-track { height: var(--rail); border-radius: 5px; background: linear-gradient(to right, #fff var(--progress), #ffffff3d var(--progress)); }
+.seek::-webkit-slider-thumb { appearance: none; height: var(--thumb); width: var(--thumb); background: #fff; border: 0; border-radius: 50%; margin-top: calc((var(--rail) - var(--thumb)) / 2); }
+.seek::-moz-range-track { height: var(--rail); border-radius: 5px; background: #ffffff3d; }
+.seek::-moz-range-progress { height: var(--rail); background: #fff; }
+.seek::-moz-range-thumb { height: var(--thumb); width: var(--thumb); background: #fff; border: 0; border-radius: 50%; }
+.preview .bar { bottom: 14px; left: 14px; right: 14px; gap: 15px; height: 32px; }
+.preview .button { width: 28px; height: 32px; }
+.preview .button svg { width: 24px; height: 24px; }
+.preview .seek { --rail: 5px; --thumb: 20px; margin: 0 5px; }
+.preview .seek::-webkit-slider-thumb { box-shadow: 0 0 0 4px #ffffff25; }
+.preview .time { font-size: 14px; }
+.volume { position: relative; flex-shrink: 0; }
+.volume::before { content: ""; position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); width: 34px; height: 12px; }
+.volumePanel { position: absolute; left: 50%; bottom: 42px; transform: translateX(-50%); width: 34px; height: clamp(90px, calc(56.25cqw - 62px), 144px); padding: 11px 0 13px; border-radius: 18px; background: #24242494; display: flex; flex-direction: column; align-items: center; gap: 8px; visibility: hidden; pointer-events: none; }
+.volume:hover .volumePanel, .volume:has(:focus-visible) .volumePanel, .controls[data-interacting="true"] .volume:has(input:active) .volumePanel { visibility: visible; pointer-events: auto; }
+.volumeValue { font-size: 13px; line-height: 16px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.volumeSlider { appearance: none; writing-mode: vertical-lr; direction: rtl; flex: 1; min-height: 0; width: 20px; margin: 0; padding: 0; background: transparent; border: 0; touch-action: none; cursor: pointer; }
+.volumeSlider::-webkit-slider-runnable-track { width: 4px; border-radius: 4px; background: linear-gradient(to top, #4da8d4 var(--volume), #ffffff40 var(--volume)); }
+.volumeSlider::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; border: 0; border-radius: 50%; background: #fff; margin-left: -5px; }
+.volumeSlider::-moz-range-track { width: 4px; border-radius: 4px; background: #ffffff40; }
+.volumeSlider::-moz-range-progress { width: 4px; background: #4da8d4; border-radius: 4px; }
+.volumeSlider::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: #fff; }
+.error { position: absolute; left: 8px; right: 8px; top: 50%; transform: translateY(-50%); background: #000b; border-radius: 4px; padding: 4px 8px; text-align: center; font-size: 12px; }
+@container (max-width: 500px) {
+    .bar { gap: 7px; left: 7px; right: 7px; bottom: 7px; }
+    .time { font-size: 13px; }
+    .preview .bar { gap: 9px; left: 9px; right: 9px; bottom: 8px; }
+    .preview .time { font-size: 12px; }
+    .preview .button { width: 23px; }
+    .preview .button svg { width: 21px; height: 21px; }
+    .preview .seek { --thumb: 16px; --rail: 4px; margin: 0; }
+}

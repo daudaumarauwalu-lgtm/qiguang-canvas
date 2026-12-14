@@ -1,0 +1,17 @@
+{
+    "name": "canvas-official-plugins",
+    "version": "1.0.0",
+    "private": true,
+    "type": "module",
+    "description": "Infinite Canvas 官方插件的集中构建",
+    "scripts": {
+        "build": "node build.mjs"
+    },
+    "dependencies": {
+        "three": "0.180.0"
+    },
+    "devDependencies": {
+        "@infinite-canvas/plugin-sdk": "file:../sdk",
+        "esbuild": "^0.25.0"
+    }
+}

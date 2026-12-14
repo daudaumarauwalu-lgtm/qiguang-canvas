@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 1,
+  "name": "栖光画境默认渠道配置单",
+  "updateSettings": {
+    "githubRepo": "",
+    "fallbackDownloadUrl": "",
+    "fallbackNotice": "发现新版本时，若国内直连 GitHub 下载较慢，可前往群文件或备用网盘下载。"
+  },
+  "defaultModels": {
+    "imageModel": "qiguang-official::gpt-image-1",
+    "videoModel": "qiguang-official::sora-2",
+    "textModel": "qiguang-official::gpt-4o-mini",
+    "audioModel": "custom-openai-relay::tts-1"
+  },
+  "channels": [
+    {
+      "id": "qiguang-official",
+      "name": "栖光官方渠道（筹备中）",
+      "description": "栖光画境预留官方渠道（正在筹备中）。未来渠道上线后，导入新版配置单即可无痛更新模型列表，不会影响你已填好的密钥和私人渠道。",
+      "builtIn": true,
+      "enabled": true,
+      "baseUrl": "https://api.openai.com",
+      "apiKey": "",
+      "apiFormat": "openai",
+      "timeoutMs": 120000,
+      "models": [
+        {
+          "name": "gpt-image-1",
+          "displayName": "通用生图（待接入）",
+          "capability": "image",
+          "protocol": "openai"
+        },
+        {
+          "name": "sora-2",
+          "displayName": "通用视频（待接入）",
+          "capability": "video",
+          "protocol": "openai"
+        },
+        {
+          "name": "gpt-4o-mini",
+          "displayName": "通用对话/反推（待接入）",
+          "capability": "text",
+          "protocol": "openai"
+        }
+      ]
+    },
+    {
+      "id": "custom-openai-relay",
+      "name": "通用中转站（OpenAI 兼容）",
+      "description": "适用于大多数第三方 OpenAI 兼容中转站。只需修改接口地址（Base URL）、填入你的 API Key 即可使用，也可按需增删模型。",
+      "builtIn": false,
+      "enabled": true,
+      "baseUrl": "https://api.openai.com",
+      "apiKey": "",
+      "apiFormat": "openai",
+      "timeoutMs": 120000,
+      "models": [
+        {
+          "name": "gpt-image-1",
+          "displayName": "GPT-Image-1",
+          "capability": "image",
+          "protocol": "openai"
+        },
+        {
+          "name": "gpt-4o",
+          "displayName": "GPT-4o（识图与对话）",
+          "capability": "text",
+          "protocol": "openai"
+        },
+        {
+          "name": "tts-1",
+          "displayName": "TTS-1 语音合成",
+          "capability": "audio",
+          "protocol": "openai"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,89 @@
+{
+  // 适用场景：国内各类非标准图片中转站、或需要“先提交任务拿任务号 -> 定时轮询查进度 -> 完成后拿链接”的视频中转站
+  "schemaVersion": 1,
+  "name": "自定义请求体与异步轮询视频配置单（示例模板 2）",
+  "channels": [
+    {
+      "id": "custom-media-relay-demo",
+      "name": "第三方图片与视频中转站（示例）",
+      "description": "演示如何不用改软件代码，直接用 JSON 模板适配各种自定义请求格式与异步视频轮询接口。",
+      "enabled": true,
+      "baseUrl": "https://your-relay-domain.example.com",
+      "apiKey": "",
+      "apiFormat": "custom",
+      "timeoutMs": 180000,
+      "headers": {
+        "X-Client-Name": "qiguang-huajing-desktop"
+      },
+      "models": [
+        {
+          "name": "flux-pro-custom",
+          "displayName": "Flux Pro 自定义生图示例",
+          "capability": "image",
+          "protocol": "custom",
+          "template": {
+            "mode": "sync",
+            "submit": {
+              "method": "POST",
+              "url": "/v1/custom/image/generate",
+              "body": {
+                "model": "{{model}}",
+                "prompt": "{{prompt}}",
+                "aspect_ratio": "{{ratio}}",
+                "num_images": "{{count}}",
+                "reference_image": "{{firstImage}}"
+              },
+              // 当没有连参考图时，自动把 reference_image 这个字段从请求里删掉
+              "omitEmptyFields": ["reference_image"]
+            },
+            "extract": {
+              // 按顺序尝试提取图片链接，哪个字段有值就取哪个
+              "resultUrlsPath": ["data[].url", "output.images[]", "image_url", "url"],
+              "base64Path": ["data[].b64_json", "image_base64"],
+              "errorPath": ["error.message", "message", "msg"]
+            }
+          }
+        },
+        {
+          "name": "kling-video-async-demo",
+          "displayName": "可灵/即梦类异步视频生成示例",
+          "capability": "video",
+          "protocol": "custom",
+          "template": {
+            // async 表示：先提交拿任务号，再定时轮询直到成功
+            "mode": "async",
+            "submit": {
+              "method": "POST",
+              "url": "/v1/videos/generations",
+              "body": {
+                "model": "{{model}}",
+                "prompt": "{{prompt}}",
+                "duration": "{{seconds}}",
+                "aspect_ratio": "{{ratio}}",
+                "first_frame_image": "{{firstImage}}"
+              },
+              "omitEmptyFields": ["first_frame_image"]
+            },
+            "extract": {
+              // 从提交接口返回值里提取任务号，支持点号和备选路径数组
+              "taskIdPath": ["data.task_id", "task_id", "id"],
+              "errorPath": ["error.message", "message", "msg"]
+            },
+            "poll": {
+              "method": "GET",
+              // {{taskId}} 会自动替换成刚才拿到的任务号
+              "url": "/v1/tasks/{{taskId}}",
+              "intervalMs": 3000,
+              "timeoutMs": 600000,
+              "statusPath": ["data.task_status", "data.status", "status"],
+              "successValues": ["succeeded", "succeed", "completed", "success", "done"],
+              "failedValues": ["failed", "fail", "error", "cancelled", "rejected"],
+              "resultUrlPath": ["data.task_result.videos[0].url", "data.video_url", "video_url", "output.url"],
+              "errorPath": ["data.task_status_msg", "fail_reason", "error.message", "message"]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,547 @@
+/* Canvas theme and conversation presentation; history layout stays in assistant-legacy.css. */
+.taskPanel { background: var(--agent-card); border-color: var(--agent-border); }
+.taskStep { background: var(--agent-solid); border: 1px solid var(--agent-border); }
+.taskDisclosure > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; }
+.taskDisclosure > summary::-webkit-details-marker { display: none; }
+.taskDisclosure > summary > svg { flex: 0 0 auto; }
+.taskDisclosure[open] > summary > svg { transform: rotate(90deg); }
+.taskTitle { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.root {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    font-family: inherit;
+    font-size: 16px;
+    line-height: 1.5;
+    color: var(--agent-text);
+}
+.root :global(.llm-chat-shell),
+.root :global(.llm-chat-open-button) {
+    pointer-events: auto;
+}
+.root button {
+    cursor: pointer;
+}
+.root button:disabled {
+    cursor: default;
+}
+.root :global(.llm-chat-shell) {
+    --chat-panel-opacity: var(--agent-opacity);
+    user-select: text;
+}
+.root :global(.llm-chat-resize-rail),
+.root :global(.llm-chat-inner-resize) {
+    touch-action: none;
+}
+.root :global(.llm-chat-markdown) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+/* Flatten Streamdown's shell/body and the legacy pre/code styles into one surface. */
+.root :global([data-streamdown="code-block"]) {
+    position: relative;
+    gap: 8px;
+    padding: 12px;
+    border: 0;
+    background: rgba(3, 7, 18, 0.64);
+    color: rgba(226, 232, 240, 0.94);
+}
+.root :global([data-streamdown="code-block-header"]) {
+    padding-right: 36px;
+    color: inherit;
+}
+.root :global([data-streamdown="code-block"] > div:has(> [data-streamdown="code-block-actions"])) {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    margin: 0;
+}
+.root :global([data-streamdown="code-block-actions"]),
+.root :global([data-streamdown="code-block-actions"] button) {
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    backdrop-filter: none;
+    color: inherit;
+}
+.root :global([data-streamdown="code-block-body"]) {
+    max-height: 18rem;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(226, 232, 240, 0.6) transparent;
+    padding: 0;
+    border: 0;
+    background: transparent;
+}
+.root :global([data-streamdown="code-block-body"] pre),
+.root :global([data-streamdown="code-block-body"] code) {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: inherit;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    overflow: visible;
+    font-size: inherit;
+}
+/* Streamdown emits one span per source line; without line numbers those spans are inline. */
+.root :global([data-streamdown="code-block-body"] code > span) {
+    display: block;
+    min-height: 1lh;
+}
+@supports selector(::-webkit-scrollbar) {
+    .root :global([data-streamdown="code-block-body"]) {
+        scrollbar-width: auto;
+        scrollbar-color: auto;
+    }
+}
+.root :global([data-streamdown="code-block-body"])::-webkit-scrollbar {
+    width: 6px;
+}
+.root :global([data-streamdown="code-block-body"])::-webkit-scrollbar-thumb {
+    background: rgba(226, 232, 240, 0.6);
+    border-radius: 6px;
+}
+.root :global(.llm-chat-composer__input) {
+    display: block;
+    font-size: 12px;
+}
+.root :global(.llm-chat-composer__stop) {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    color: #f87171;
+    border-radius: 50%;
+}
+.error {
+    margin: 4px 12px;
+    font-size: 11px;
+    line-height: 1.5;
+    color: #dc2626;
+    overflow-wrap: anywhere;
+}
+.readOnly {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 20px 12px;
+    color: var(--agent-muted);
+    font-size: 12px;
+}
+.readOnly button {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px;
+    color: var(--agent-accent);
+}
+/* Use the same canvas tokens in both skins. */
+.root :global(.llm-chat-panel) {
+    --chat-frame-color: var(--agent-text);
+    --chat-frame-fill-strength: 6%;
+    --chat-topbar-text: var(--agent-text);
+    --chat-topbar-muted: var(--agent-muted);
+    --chat-sidebar-text: var(--agent-text);
+    --chat-sidebar-muted: var(--agent-muted);
+    --chat-composer-occlusion-surface: var(--agent-solid);
+    color: var(--agent-text);
+    background: color-mix(in srgb, var(--agent-solid) calc(var(--agent-opacity) * 100%), transparent) !important;
+    border-color: var(--agent-border) !important;
+}
+.root :global(.llm-chat-trash-panel),
+.root :global(.llm-chat-trash-row) {
+    background: var(--agent-solid);
+    border-color: var(--agent-border);
+    color: var(--agent-text);
+}
+.root :global(.llm-chat-trash-row__title),
+.root :global(.llm-chat-trash-row__time) {
+    color: var(--agent-muted);
+}
+.root :global(.llm-chat-composer__field.has-image-attachments) {
+    border-color: var(--agent-border);
+}
+.root :global(.llm-chat-open-button) {
+    background: var(--agent-solid) !important;
+    color: var(--agent-text) !important;
+    border-color: var(--agent-border) !important;
+}
+@media (max-width: 600px) {
+    .root :global(.llm-chat-shell) {
+        width: 100% !important;
+    }
+    .root :global(.llm-chat-panel) {
+        --chat-sidebar-width: 120px;
+    }
+    .root :global(.llm-chat-resize-rail) {
+        display: none;
+    }
+    .root :global(.llm-chat-header) {
+        padding-left: 8px;
+        padding-right: 8px;
+    }
+    .root :global(.llm-chat-header__thread) {
+        display: none;
+    }
+}
+
+/* Keep the source one-pixel rail while making its drag hit area usable. */
+.root :global(.llm-chat-resize-rail) {
+    position: relative;
+    z-index: 2;
+}
+.root :global(.llm-chat-resize-rail)::before {
+    content: "";
+    position: absolute;
+    inset: 0 -3px;
+}
+
+.root :global(.llm-chat-thread-row__icon),
+.root :global(.llm-chat-trash-dock__help) {
+    color: var(--agent-muted);
+}
+
+/* Quiet scrollbars, matching the canvas palette in both skins. */
+.root :global(.llm-chat-messages),
+.root :global(.llm-chat-thread-list),
+.root :global(.llm-chat-trash-panel),
+.root textarea {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+}
+.root ::-webkit-scrollbar {
+    width: 5px;
+    height: 5px;
+}
+.root ::-webkit-scrollbar-track {
+    background: transparent;
+}
+.root ::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--agent-muted) 24%, transparent);
+}
+.root ::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--agent-muted) 42%, transparent);
+}
+.root ::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+}
+.root :global(.llm-chat-messages) {
+    padding: 18px 16px;
+    scrollbar-gutter: stable;
+}
+.root :global(.llm-chat-composer__field),
+.root :global(.llm-chat-composer__field.has-image-attachments) {
+    border: 1px solid var(--agent-border);
+    border-radius: 16px;
+    background: var(--agent-solid);
+    box-shadow: 0 8px 24px color-mix(in srgb, var(--agent-text) 10%, transparent),
+        0 2px 6px color-mix(in srgb, var(--agent-text) 5%, transparent);
+}
+.root :global(.llm-chat-composer textarea.llm-chat-composer__input) {
+    border: 0 !important;
+    background: transparent !important;
+    box-shadow: none;
+    font-family: inherit;
+    color: var(--agent-text);
+    caret-color: var(--agent-accent);
+    font-size: var(--canvas-prompt-font-size, 16px);
+}
+.root :global(.llm-chat-composer textarea.llm-chat-composer__input)::placeholder {
+    color: var(--agent-faint);
+}
+.root :global(.llm-chat-composer textarea:focus) {
+    box-shadow: none;
+}
+.root :global(.llm-chat-composer__field:focus-within) {
+    border-color: color-mix(in srgb, var(--agent-accent) 55%, var(--agent-border));
+}
+.emptyMessages {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.welcome {
+    width: 100%;
+    text-align: center;
+    padding: 24px 0 48px;
+    color: var(--agent-muted);
+}
+.welcome svg {
+    margin: 0 auto 20px;
+    color: var(--agent-faint);
+}
+.welcome h2 {
+    margin: 0 0 12px;
+    font-size: clamp(18px, 2vw, 23px);
+    font-weight: 500;
+    letter-spacing: .02em;
+    color: var(--agent-text);
+}
+.welcome p {
+    font-size: 12px;
+    line-height: 1.9;
+}
+.root :global(.llm-chat-composer__actions) {
+    gap: 8px;
+    max-width: calc(100% - 140px);
+}
+.root :global(.llm-chat-composer__send),
+.root :global(.llm-chat-composer__upload) {
+    color: var(--agent-accent);
+}
+.root :global(.llm-chat-composer__send:disabled) {
+    color: var(--agent-faint);
+    opacity: 0.5;
+}
+.root :global(.llm-chat-composer__send:not(:disabled):hover),
+.root :global(.llm-chat-composer__upload:hover:not(:disabled)) {
+    background: var(--agent-hover);
+    color: var(--agent-text);
+}
+.modelPicker {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    flex: 0 1 auto;
+    min-height: 28px;
+    padding: 0 6px;
+    border-radius: 6px;
+    color: var(--agent-muted);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+.modelPicker > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.modelPicker > svg { flex-shrink: 0; }
+.modelPicker:hover:not(:disabled), .modelPicker[data-state="open"] { background: var(--agent-hover); }
+.modelPicker:focus-visible {
+    outline: 1px solid var(--agent-accent);
+}
+.modelPicker:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+.userMessage {
+    display: flex;
+    justify-content: flex-end;
+    margin: 14px 0 22px;
+}
+.userBubble {
+    max-width: 92%;
+    padding: 12px 14px;
+    border-radius: 16px;
+    background: color-mix(in srgb, var(--agent-accent) 25%, var(--agent-solid));
+    color: var(--agent-text);
+    font-size: var(--canvas-body-font-size, 18px);
+    line-height: 1.8;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.userText {
+    max-height: min(18lh, 45vh);
+    overflow: hidden;
+}
+.userText[data-expanded="true"] { max-height: none; }
+.userText[data-collapsed="true"] {
+    mask-image: linear-gradient(to bottom, black calc(100% - 32px), transparent);
+}
+.expandUserText {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 8px;
+    padding: 2px 0;
+    color: var(--agent-muted);
+    font-size: 12px;
+    cursor: pointer;
+}
+.expandUserText:hover { color: var(--agent-text); }
+.expandUserText:focus-visible { outline: 1px solid var(--agent-accent); outline-offset: 3px; }
+.assistantMessage {
+    margin: 18px 0 24px;
+    color: var(--agent-text);
+    font-size: var(--canvas-body-font-size, 18px);
+    line-height: 1.8;
+    overflow-wrap: anywhere;
+}
+.root :global(.llm-chat-markdown) {
+    font: inherit;
+    color: inherit;
+}
+.root :global(.llm-chat-markdown table) {
+    font-size: inherit;
+}
+.copyReply {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 8px;
+    padding: 2px 0;
+    font-size: 11px;
+    color: var(--agent-faint);
+}
+.root .citationLink {
+    color: var(--agent-accent);
+    font-weight: 500;
+    text-decoration: none;
+    overflow-wrap: anywhere;
+}
+.citationLink svg {
+    display: inline;
+    vertical-align: -.12em;
+    margin-right: 4px;
+}
+.root .citationLink:hover,
+.root .citationLink:focus-visible {
+    text-decoration: underline dotted;
+    text-underline-offset: 3px;
+}
+.sources {
+    margin-top: 10px;
+    color: var(--agent-muted);
+    font-size: 12px;
+}
+.sources summary {
+    width: fit-content;
+    cursor: pointer;
+}
+.sources summary:hover { color: var(--agent-text); }
+.sources ul {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 10px 0 0;
+    padding: 0;
+    list-style: none;
+}
+.sources li { min-width: 0; }
+.sourceDomain {
+    display: block;
+    padding-left: 18px;
+    color: var(--agent-faint);
+    font-size: 11px;
+    overflow-wrap: anywhere;
+}
+.copyReply:hover {
+    color: var(--agent-muted);
+}
+.loading {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 0;
+    font-size: 12px;
+    color: var(--agent-muted);
+}
+.root :global(.llm-chat-sidebar .llm-chat-thread-row.is-active) {
+    background:var(--agent-selected) !important;
+    border-color:var(--agent-border);
+    box-shadow:none;
+}
+
+.root :global(.llm-chat-thread-rename-input), .root :global(.llm-chat-thread-list input) {
+    color:var(--agent-text); background:var(--agent-solid); border-color:var(--agent-border); font-family:inherit;
+}
+.root :global(.llm-chat-open-button) { box-shadow:0 4px 16px rgb(0 0 0 / .10); }
+.root :global(.llm-chat-sidebar .llm-chat-thread-row:hover),
+.root :global(.llm-chat-sidebar .llm-chat-thread-row:focus-within),
+.root :global(.llm-chat-sidebar .llm-chat-thread-row__icon:hover) {
+    color:var(--agent-text); background:var(--agent-hover) !important;
+}
+.root :global(.llm-chat-sidebar .llm-chat-thread-row__pin.is-pinned) {
+    color:var(--agent-accent); background:var(--agent-selected) !important;
+}
+
+.resultFooter { margin-top: 14px; font-size: 0.85em; line-height: 1.7; }
+.resultLocations { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-bottom: 6px; }
+.resultLink { color: var(--agent-link); text-align: left; cursor: pointer; }
+.resultLink:hover { text-decoration: underline; }
+.resultLink:focus-visible { outline: 1px solid var(--agent-link); outline-offset: 3px; }
+.taskCredits { color: var(--agent-text); opacity: 0.55; }
+.directorHelp { max-width: 520px; font-size: 13px; }
+.quickActions { display: flex; flex-wrap: wrap; justify-content: center; gap: 16px; margin-top: 16px; font-size: 13px; }
+.quickActions button:hover { opacity: .7; }
+.modePicker { position: absolute; bottom: 16px; left: 54px; font-size: 12px; }
+.root :global(.llm-chat-composer__field).composerField {
+    display: flex;
+    flex-direction: column;
+    overflow: visible;
+    border: 1px solid var(--agent-border);
+    border-radius: 16px;
+    background: var(--agent-solid);
+    box-shadow: 0 8px 24px color-mix(in srgb, var(--agent-text) 10%, transparent);
+}
+.root .composerField :global(textarea.llm-chat-composer__input) {
+    min-height: 64px;
+    max-height: 233px;
+    padding-bottom: 8px;
+}
+.composerToolbar { display: flex; align-items: center; gap: 12px; min-height: 46px; padding: 8px 12px 10px; }
+.root .composerToolbar :global(.llm-chat-composer__upload),
+.root .composerToolbar :global(.llm-chat-composer__actions),
+.root .composerToolbar .modePicker { position: relative; left: auto; right: auto; top: auto; bottom: auto; }
+.root .composerToolbar :global(.llm-chat-composer__actions) { margin-left: auto; max-width: none; }
+.execution { color: var(--agent-faint); font-size: 13px; margin-bottom: 12px; }
+.execution summary { cursor: pointer; }
+.executionSteps { padding: 10px 0; border-bottom: 1px solid var(--agent-border); }
+.executionSteps p { margin: 6px 0; }
+.failureActions { display: flex; gap: 12px; margin-top: 6px; }
+.failureActions button { color: var(--agent-accent); background: transparent; }
+.modePicker > button { display: flex; align-items: center; gap: 4px; }
+.modeDismiss { position: fixed; inset: 0; z-index: 1; cursor: default !important; }
+.modeMenu { position: absolute; bottom: 28px; left: 0; z-index: 2; min-width: 140px; padding: 6px; border-radius: 12px; background: var(--agent-bg); border: 1px solid var(--agent-border); }
+.modeMenu button { display: block; width: 100%; padding: 10px; text-align: left; border-radius: 6px; }
+.modeMenu button:hover, .modeMenu button[aria-checked=true] { background: var(--agent-hover); }
+
+.documentCards { display: flex; flex-wrap: wrap; gap: 8px; max-height: 180px; overflow-y: auto; scrollbar-width: thin; }
+.documentCard { flex: 1 1 220px; border-left: 2px solid var(--agent-border); padding: 6px 10px; font-size: 12px; min-width: 0; }
+.documentCard summary { cursor: pointer; display: flex; align-items: center; gap: 8px; }
+.documentCard summary span { flex: 1; overflow-wrap: anywhere; }
+.documentCard small { display: block; color: var(--agent-muted); }
+.documentCard pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow-y: auto; }
+.documentCard img { max-width: 100%; }
+.documentPreparing { color: var(--agent-muted); font-size: 12px; }
+
+.root :global(.llm-chat-folder-heading) { align-items: flex-start; font-size: 12px; }
+.root :global(.llm-chat-folder-heading > button) { flex-shrink: 0; padding: 5px 3px; }
+.root :global(.llm-chat-folder-heading > button:first-child) { flex: 1 1 0; min-width: 0; padding: 5px 6px; font-size: 12px; }
+.root :global(.llm-chat-folder-heading svg) { flex-shrink: 0; }
+.root :global(.llm-chat-folder-name) { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.root :global(.llm-chat-thread-list textarea) { font-family: inherit; color: var(--agent-text); background: var(--agent-solid); border-color: var(--agent-border); }
+.referenceStrip { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px; max-height:180px; overflow:auto; }
+.referencePick, .referenceCard { position:relative; display:grid; place-items:center; width:48px; height:48px; flex-shrink:0; border:1px solid var(--agent-border); border-radius:12px; background:var(--agent-selected); color:var(--agent-muted); }
+.referenceCard > button:first-child { display:grid; place-items:center; width:100%; height:100%; overflow:hidden; border-radius:inherit; }
+.referenceCard img { width:100%; height:100%; object-fit:cover; }
+.referenceCard .referenceRemove { position:absolute; top:0; right:0; width:20px; height:20px; display:grid; place-items:center; border-radius:50%; background:var(--agent-solid); color:var(--agent-text); opacity:0; }
+.referenceCard:hover .referenceRemove, .referenceRemove:focus-visible { opacity:1; }
+.referenceClear { align-self:flex-start; margin-left:auto; padding:4px; color:var(--agent-muted); }
+.referenceNotice { margin:0 8px 6px; font-size:11px; color:var(--agent-muted); }
+.referencePreview { display:flex; flex-direction:column; gap:12px; width:220px; max-height:260px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
+.referencePreview img { width:100%; max-height:190px; object-fit:cover; border-radius:8px; }
+.messageMedia { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; }
+.messageMediaCard { display:flex; align-items:center; gap:10px; width:240px; max-width:100%; padding:6px; border:1px solid var(--agent-border); border-radius:10px; text-align:left; color:var(--agent-text); }
+.messageMediaCard:hover { background:var(--agent-hover); }
+.messageMediaCard:focus-visible { outline:2px solid var(--agent-link); outline-offset:2px; }
+.messageMediaPreview { position:relative; display:grid; place-items:center; width:80px; height:50px; flex-shrink:0; overflow:hidden; border-radius:6px; color:var(--agent-muted); }
+.messageMediaPreview img { width:100%; height:100%; object-fit:cover; }
+.messageMediaBadge { position:absolute; bottom:3px; right:3px; color:var(--agent-text); background:var(--agent-solid); border-radius:4px; padding:2px; }
+.messageMediaName { min-width:0; overflow-wrap:anywhere; font-size:12px; line-height:1.5; }
+.messageMediaName small { display:block; margin-top:4px; color:var(--agent-muted); font-size:11px; }
+@media (hover:none) { .referenceCard .referenceRemove { opacity:1; } }

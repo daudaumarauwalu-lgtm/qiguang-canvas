@@ -1,0 +1,6 @@
+{
+  "githubRepo": "",
+  "checkTimeoutMs": 6000,
+  "fallbackDownloadUrl": "",
+  "fallbackNotice": "国内直连 GitHub 较慢或超时时，可直接前往群文件或备用网盘下载最新版本。"
+}

@@ -1,0 +1,385 @@
+import { canvasDatabaseName } from "#canvas-database-scope";
+import localforage from "localforage";
+import { mediaLocalStorageError } from "./media-storage-error";
+import { getCanvasPageMedia, getCanvasPageMediaUrl } from "./canvas-page-persistence";
+
+import { nanoid } from "nanoid";
+import i18n from "@/i18n";
+import { withLocalProxy } from "@/stores/use-config-store";
+import { inspectMediaBlob, isMediaValidationError, mediaBlobFingerprint } from "./media-file-validation";
+import { readFileAsDataUrl } from "@/lib/image-utils";
+import { invalidateMediaPreview, primeMediaPreview } from "./media-preview-cache";
+import { canvasCloudMediaContentPathForStorageKey } from "./canvas-cloud-media-identity";
+import { isCanvasLocalImageKey, localImageDependencies, type LocalImageResult } from "@/lib/canvas/canvas-local-image-result";
+
+export type UploadedImage = {
+    url?: string;
+    storageKey?: string;
+    width?: number;
+    height?: number;
+    bytes: number;
+    mimeType: string;
+};
+export type StoredImage = { storageKey: string; width?: number; height?: number; bytes: number; mimeType: string };
+export type ImageWriteOptions = { storageKey?: string; signal?: AbortSignal; expectedFingerprint?: string };
+
+const store = localforage.createInstance({ name: canvasDatabaseName(), storeName: "image_files" });
+const imageLogStore = localforage.createInstance({ name: canvasDatabaseName(), storeName: "image_generation_logs" });
+const videoLogStore = localforage.createInstance({ name: canvasDatabaseName(), storeName: "video_generation_logs" });
+const objectUrls = new Map<string, string>();
+const IMAGE_DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
+export const IMAGE_REMOTE_LOAD_TIMEOUT_MS = 10 * 60_000;
+const IMAGE_DECODE_TIMEOUT_MS = 10_000;
+const IMAGE_RESPONSE_ERROR = "ImageResponseError";
+const IMAGE_TIMEOUT_ERROR = "ImageTimeoutError";
+
+type ImageReadOptions = { signal?: AbortSignal; generatedDimensions?: { width: number; height: number } };
+
+export async function uploadImage(input: string | Blob, options?: ImageReadOptions): Promise<UploadedImage> {
+    if (typeof input !== "string") return storeImage(input, options);
+
+    let blob: Blob;
+    try {
+        blob = await fetchImageBlob(input, options);
+    } catch (error) {
+        if (options?.signal?.aborted || isNamedError(error, IMAGE_RESPONSE_ERROR) || isNamedError(error, IMAGE_TIMEOUT_ERROR) || isMediaValidationError(error) || !/^https?:\/\//i.test(input)) throw error;
+        const meta = await readImageUrlMeta(input, options, IMAGE_REMOTE_LOAD_TIMEOUT_MS);
+        if (!meta) throw error;
+        return { url: input, width: meta.width, height: meta.height, bytes: 0, mimeType: "" };
+    }
+    return storeImage(blob, options);
+}
+
+async function storeImage(blob: Blob, options?: ImageReadOptions): Promise<UploadedImage> {
+    const stored = await storeImageBlob(blob, options);
+    primeMediaPreview(stored.storageKey, "image", blob);
+    let decoded: { width: number; height: number } | null = null;
+    try {
+        // Internal canvas exports already know their dimensions; external files still decode.
+        decoded = options?.generatedDimensions || await readImageBlobMeta(blob, options);
+    } catch {
+        // The original is already durable; metadata cancellation or decode setup failure is a display concern.
+    }
+    const dimensions = decoded || (stored.width && stored.height ? { width: stored.width, height: stored.height } : null);
+    let url: string | undefined;
+    if (!options?.signal?.aborted) {
+        try {
+            url = (await resolveImageUrl(stored.storageKey)) || undefined;
+        } catch {
+            // A display URL can be acquired later from the stable storage key.
+        }
+    }
+    return { ...stored, ...(dimensions || {}), ...(url ? { url } : {}) };
+}
+
+export async function storeImageBlob(blob: Blob, options: ImageWriteOptions = {}): Promise<StoredImage> {
+    throwIfAborted(options.signal);
+    const inspected = await inspectMediaBlob(blob, "image", { signal: options.signal });
+    throwIfAborted(options.signal);
+    let storageKey = `image:${nanoid()}`;
+    if (options.storageKey) {
+        const fingerprint = await mediaBlobFingerprint(blob);
+        const addressed = /^image:cloud:([a-f0-9]{64})$/u.exec(options.storageKey)?.[1];
+        if (options.expectedFingerprint && fingerprint !== options.expectedFingerprint) throw Object.assign(new Error("恢复的图片与原件不一致"), { code: "MEDIA_UNREADABLE" });
+        const existing = !addressed && !options.expectedFingerprint ? await getImageBlob(options.storageKey) : null;
+        // Explicit keys are references held by undo, copies and other canvases.
+        // A changed or unproven file must never overwrite those references.
+        if (addressed === fingerprint || options.expectedFingerprint === fingerprint
+            || (existing && await mediaBlobFingerprint(existing) === fingerprint)) storageKey = options.storageKey;
+    }
+    throwIfAborted(options.signal);
+    if (isCanvasLocalImageKey(storageKey)) {
+        const record = await store.getItem<LocalImageResult | Blob>(storageKey);
+        if (record && !(record instanceof Blob)) {
+            const original = await getImageBlob(storageKey);
+            throwIfAborted(options.signal);
+            if (original && await mediaBlobFingerprint(original) === await mediaBlobFingerprint(blob)) {
+                // A verified restore must keep the bounded preview and its
+                // history/ownership record instead of replacing it with a Blob.
+                return { storageKey, bytes: blob.size, mimeType: inspected.mimeType, width: inspected.width, height: inspected.height };
+            }
+            storageKey = `image:${nanoid()}`;
+        }
+    }
+    try { await store.setItem(storageKey, blob); }
+    catch (error) { throw mediaLocalStorageError(error, { storageKey, bytes: blob.size, mimeType: inspected.mimeType }); }
+    revokeCachedUrl(storageKey);
+    invalidateMediaPreview(storageKey);
+    return {
+        storageKey,
+        bytes: blob.size,
+        mimeType: inspected.mimeType,
+        ...(inspected.width && inspected.height ? { width: inspected.width, height: inspected.height } : {}),
+    };
+}
+
+async function fetchImageBlob(url: string, options?: ImageReadOptions) {
+    const controller = new AbortController();
+    let timedOut = false;
+    const abort = () => controller.abort();
+    if (options?.signal?.aborted) abort();
+    else options?.signal?.addEventListener("abort", abort, { once: true });
+    const timer = window.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+    }, IMAGE_DOWNLOAD_TIMEOUT_MS);
+    try {
+        const response = await fetch(withLocalProxy(url), { signal: controller.signal });
+        if (!response.ok) throw namedError(IMAGE_RESPONSE_ERROR);
+        return await response.blob();
+    } catch (error) {
+        if (timedOut) throw namedError(IMAGE_TIMEOUT_ERROR);
+        if (options?.signal?.aborted) throw abortReason(options.signal);
+        throw error;
+    } finally {
+        window.clearTimeout(timer);
+        options?.signal?.removeEventListener("abort", abort);
+    }
+}
+
+/** Decode-only metadata read for an already selected image source. */
+export function readImageUrlMeta(url: string, options?: ImageReadOptions, timeoutMs = IMAGE_DECODE_TIMEOUT_MS) {
+    return new Promise<{ width: number; height: number } | null>((resolve, reject) => {
+        if (options?.signal?.aborted) return reject(abortReason(options.signal));
+        let image: HTMLImageElement | undefined;
+        let timer: number | undefined;
+        let settled = false;
+        const finish = (value: { width: number; height: number } | null) => {
+            if (settled) return;
+            settled = true;
+            if (timer !== undefined) window.clearTimeout(timer);
+            options?.signal?.removeEventListener("abort", abort);
+            if (image) {
+                image.onload = null;
+                image.onerror = null;
+            }
+            resolve(value);
+        };
+        const abort = () => {
+            if (settled) return;
+            settled = true;
+            if (timer !== undefined) window.clearTimeout(timer);
+            if (image) {
+                image.onload = null;
+                image.onerror = null;
+                image.removeAttribute("src");
+            }
+            reject(abortReason(options!.signal!));
+        };
+        try {
+            image = new Image();
+            const currentImage = image;
+            timer = window.setTimeout(() => finish(null), timeoutMs);
+            options?.signal?.addEventListener("abort", abort, { once: true });
+            currentImage.onload = () => finish(currentImage.naturalWidth && currentImage.naturalHeight ? { width: currentImage.naturalWidth, height: currentImage.naturalHeight } : null);
+            currentImage.onerror = () => finish(null);
+            currentImage.src = url;
+        } catch {
+            finish(null);
+        }
+    });
+}
+
+function namedError(name: string) {
+    const error = new Error(i18n.t("common.imageReadFailed"));
+    error.name = name;
+    return error;
+}
+
+function isNamedError(error: unknown, name: string) {
+    return error instanceof Error && error.name === name;
+}
+
+function abortReason(signal: AbortSignal) {
+    return signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError");
+}
+
+function throwIfAborted(signal?: AbortSignal) {
+    if (signal?.aborted) throw abortReason(signal);
+}
+
+export async function resolveImageUrl(storageKey?: string, fallback = "") {
+    if (!storageKey) return fallback;
+    const pageUrl = getCanvasPageMediaUrl(storageKey);
+    if (pageUrl) return pageUrl;
+    const cached = objectUrls.get(storageKey);
+    if (cached) return cached;
+    const blob = await getImageBlob(storageKey);
+    if (!blob) return fallback || canvasCloudMediaContentPathForStorageKey(storageKey) || "";
+    const url = URL.createObjectURL(blob);
+    objectUrls.set(storageKey, url);
+    return url;
+}
+
+export async function acquireImageDisplayUrl(storageKey?: string, fallback = "") {
+    if (!storageKey) return { url: fallback, release: () => undefined };
+    const blob = await getImageBlob(storageKey);
+    if (!blob) return { url: fallback || canvasCloudMediaContentPathForStorageKey(storageKey) || "", release: () => undefined };
+    const url = URL.createObjectURL(blob);
+    let released = false;
+    return {
+        url,
+        release: () => {
+            if (released) return;
+            released = true;
+            URL.revokeObjectURL(url);
+        },
+    };
+}
+
+export async function getImageBlob(storageKey: string) {
+    const page = getCanvasPageMedia(storageKey);
+    if (page) return page;
+    if (!isCanvasLocalImageKey(storageKey)) return store.getItem<Blob>(storageKey);
+    return materializeLocalImage(storageKey);
+}
+
+/** One stable key owns a recoverable local edit and eventually its original. */
+export async function storeCanvasLocalImage(result: Omit<LocalImageResult, "type" | "version">, signal?: AbortSignal): Promise<UploadedImage> {
+    signal?.throwIfAborted();
+    const storageKey = `image:local-result:${nanoid()}`;
+    const value: LocalImageResult = { ...result, type: "canvas-local-image", version: 1, history: { ...result.history, storageKey } };
+    try { await store.setItem(storageKey, value); }
+    catch (cause) { throw Object.assign(new Error("本机未能保存编辑内容，请检查浏览器存储空间后重试；当前编辑仍保留", { cause }), { name: cause instanceof Error ? cause.name : "Error" }); }
+    signal?.throwIfAborted();
+    return { storageKey, width: result.width, height: result.height, bytes: 0, mimeType: "image/png" };
+}
+
+export async function getCanvasLocalImagePreview(storageKey: string) {
+    if (!isCanvasLocalImageKey(storageKey)) return null;
+    const value = await store.getItem<LocalImageResult | Blob>(storageKey);
+    if (!value || value instanceof Blob || value.type !== "canvas-local-image" || value.version !== 1) return null;
+    const { useUserStore } = await import("@/stores/use-user-store");
+    const owner = value.scope.slice(0, value.scope.indexOf(":"));
+    return owner === "local" || useUserStore.getState().user?.id === owner ? value.preview : null;
+}
+
+const localImageReads = new Map<string, Promise<Blob | null>>();
+function materializeLocalImage(storageKey: string): Promise<Blob | null> {
+    const active = localImageReads.get(storageKey);
+    if (active) return active;
+    const promise = (async () => {
+        let value = await store.getItem<LocalImageResult | Blob>(storageKey);
+        if (!value || value instanceof Blob) return value;
+        if (value.type !== "canvas-local-image" || value.version !== 1) throw new Error("编辑结果版本无法读取，原内容已保留");
+        const { useUserStore } = await import("@/stores/use-user-store");
+        const owner = value.scope.slice(0, value.scope.indexOf(":"));
+        const assertOwner = () => {
+            if (owner !== "local" && useUserStore.getState().user?.id !== owner) throw new DOMException("账号已变化", "AbortError");
+        };
+        let stage = "original";
+        try {
+            assertOwner();
+            if (!value.original) {
+                if (!value.recipe) throw new Error("编辑内容不完整，请保留当前画布并重试");
+                const { materializeCanvasLocalImage } = await import("./canvas-local-image-render");
+                const original = await materializeCanvasLocalImage(value.recipe, value.scope);
+                stage = "validate";
+                const inspected = await inspectMediaBlob(original, "image");
+                stage = "local_write";
+                assertOwner();
+                value = { ...value, original, recipe: undefined, width: inspected.width, height: inspected.height };
+                // Explicit deletion during export must not recreate a removed file.
+                if (!await store.getItem(storageKey)) return original;
+                await store.setItem(storageKey, value);
+            }
+            if (!value.historySaved) {
+                stage = "history";
+                const { recordDurableOutput } = await import("./generation-history-producers");
+                assertOwner();
+                const record = await recordDurableOutput({ ...value.history, storageKey, width: value.width, height: value.height, bytes: value.original!.size, mimeType: value.original!.type });
+                if (!record) throw new Error("结果记录尚未保存，图片与编辑内容已保留，请重试保存");
+                value = { ...value, historySaved: true };
+                if (await store.getItem(storageKey)) await store.setItem(storageKey, value);
+            }
+            const { publishCanvasLocalImageFailure } = await import("./canvas-upload-status");
+            publishCanvasLocalImageFailure(value.scope, storageKey, false);
+            return value.original!;
+        } catch (error) {
+            const { publishCanvasLocalImageFailure } = await import("./canvas-upload-status");
+            publishCanvasLocalImageFailure(value.scope, storageKey, true);
+            const { reportCanvasDiagnostic, canvasDiagnosticErrorCode } = await import("./canvas-change-diagnostics");
+            const separator = value.scope.indexOf(":");
+            if (separator > 0 && !value.scope.startsWith("local:")) reportCanvasDiagnostic({ ownerId: value.scope.slice(0, separator), localProjectId: value.scope.slice(separator + 1), category: "media", event: "local_image_result_failed", stage, code: canvasDiagnosticErrorCode(error), outcome: "failed" });
+            throw error;
+        }
+    })();
+    localImageReads.set(storageKey, promise);
+    void promise.finally(() => { if (localImageReads.get(storageKey) === promise) localImageReads.delete(storageKey); }).catch(() => {});
+    return promise;
+}
+
+export async function setImageBlob(storageKey: string, blob: Blob) {
+    return storeImageBlob(blob, { storageKey });
+}
+
+export async function readImageBlobMeta(blob: Blob, options?: ImageReadOptions) {
+    const url = URL.createObjectURL(blob);
+    try {
+        return await readImageUrlMeta(url, options);
+    } finally {
+        URL.revokeObjectURL(url);
+    }
+}
+
+export async function imageToDataUrl(image: { url?: string; dataUrl?: string; storageKey?: string }, options?: ImageReadOptions): Promise<string> {
+    throwIfAborted(options?.signal);
+    if (image.storageKey) {
+        const blob = await getImageBlob(image.storageKey);
+        throwIfAborted(options?.signal);
+        if (blob) return readFileAsDataUrl(blob, options);
+    }
+    const url = image.dataUrl || image.url || canvasCloudMediaContentPathForStorageKey(image.storageKey) || "";
+    if (!url) throw new Error(i18n.t("common.imageReadFailed"));
+    if (url.startsWith("data:")) return url;
+    return readFileAsDataUrl(await fetchImageBlob(url, options), options);
+}
+
+export async function deleteStoredImages(keys: Iterable<string>) {
+    const requested = new Set(keys), pending = new Map<string, LocalImageResult>();
+    await store.iterate<Blob | LocalImageResult, void>((value, key) => { if (!(value instanceof Blob) && value?.type === "canvas-local-image" && value.version === 1 && !value.original) pending.set(key, value); });
+    // Retain the transitive inputs of results which remain referenced. A batch
+    // deleting both a result and its inputs still removes them normally.
+    const protect = (key: string, seen = new Set<string>()) => {
+        if (seen.has(key)) return; seen.add(key); requested.delete(key);
+        const result = pending.get(key); if (result) for (const input of localImageDependencies(result)) protect(input, seen);
+    };
+    for (const [key, value] of pending) if (!requested.has(key)) for (const input of localImageDependencies(value)) protect(input);
+    await Promise.all(
+        Array.from(requested).map(async (key) => {
+            revokeCachedUrl(key);
+            await store.removeItem(key);
+            invalidateMediaPreview(key);
+        }),
+    );
+}
+
+export async function cleanupUnusedImages(usedData: unknown) {
+    const usedKeys = collectImageStorageKeys(usedData);
+    await Promise.all([
+        imageLogStore.iterate((value) => {
+            collectImageStorageKeys(value, usedKeys);
+        }),
+        videoLogStore.iterate((value) => {
+            collectImageStorageKeys(value, usedKeys);
+        }),
+    ]);
+    const unused: string[] = [];
+    await store.iterate((_value, key) => {
+        if (!usedKeys.has(key)) unused.push(key);
+    });
+    await deleteStoredImages(unused);
+}
+
+export function collectImageStorageKeys(value: unknown, keys = new Set<string>()) {
+    if (!value || typeof value !== "object") return keys;
+    if ("storageKey" in value && typeof value.storageKey === "string" && value.storageKey.startsWith("image:")) keys.add(value.storageKey);
+    Object.values(value).forEach((item) => (Array.isArray(item) ? item.forEach((child) => collectImageStorageKeys(child, keys)) : collectImageStorageKeys(item, keys)));
+    return keys;
+}
+
+function revokeCachedUrl(storageKey: string) {
+    const url = objectUrls.get(storageKey);
+    if (url) URL.revokeObjectURL(url);
+    objectUrls.delete(storageKey);
+}

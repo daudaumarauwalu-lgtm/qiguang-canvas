@@ -1,0 +1,24 @@
+{
+  "name": "qiguang-huajing-desktop",
+  "productName": "栖光画境",
+  "version": "1.0.0",
+  "description": "栖光画境 - 纯本地运行的开源无限画布桌面软件",
+  "private": true,
+  "license": "MIT",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "setup": "npm install && npm --prefix plugins/canvas/registry install && npm --prefix web install",
+    "build:plugins": "npm --prefix plugins/canvas/registry run build",
+    "build:web": "npm --prefix web run build",
+    "build": "npm run build:plugins && npm run build:web",
+    "dev:web": "npm --prefix web run dev",
+    "start": "electron .",
+    "pack:dir": "npm run build && electron-builder --config electron/builder-config.cjs --dir --x64",
+    "dist:win": "npm run build && electron-builder --config electron/builder-config.cjs --win nsis zip --x64 --publish never",
+    "test:desktop": "node --test tests/*.test.mjs"
+  },
+  "devDependencies": {
+    "electron": "36.2.0",
+    "electron-builder": "26.0.12"
+  }
+}
