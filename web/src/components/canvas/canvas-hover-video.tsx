@@ -154,8 +154,9 @@ export const CanvasHoverVideo = memo(function CanvasHoverVideo({ storageKey, pre
         void (async () => {
             const content = await resolveCanvasPreviewContent({ scope, storageKey, fallback: src, kind: "video" }, controller.signal);
             const preview = canvasMediaPreviewPath(content, "video-preview");
-            if (!preview) throw new Error("视频低清播放版暂时不可用");
-            return { url: preview, release: () => undefined };
+            if (preview) return { url: preview, release: () => undefined };
+            const cleanFallback = src && !src.startsWith("/api/") ? src : "";
+            return acquireMediaDisplayUrl(storageKey, cleanFallback);
         })().then((handle) => {
             if (!current) return handle.release();
             if (!handle.url) { handle.release(); throw new Error("视频暂时无法读取"); }

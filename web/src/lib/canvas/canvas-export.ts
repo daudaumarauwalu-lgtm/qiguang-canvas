@@ -187,13 +187,18 @@ function validateBackupContent(value: unknown) {
     for (const name of ["storageKey", "content", "dataUrl", "text", "title", "prompt", "mimeType", "model", "status", "errorDetails"]) if (content[name] !== undefined && typeof content[name] !== "string") throw new Error("备份素材内容格式无效");
 }
 
-function remapBackupKeys<T>(value: T, keys: Map<string, string>): T {
+export function remapBackupKeys<T>(value: T, keys: Map<string, string>): T {
     if (Array.isArray(value)) return value.map((item) => remapBackupKeys(item, keys)) as T;
     if (!value || typeof value !== "object") return value;
-    for (const [name, item] of Object.entries(value)) {
-        if (name === "generationHistoryRecordId" || name === "generationHistoryDetachedIdentity") delete (value as Record<string, unknown>)[name];
-        else if (name === "storageKey" && typeof item === "string") (value as Record<string, unknown>)[name] = keys.get(item) || item;
-        else if (name === "references" && Array.isArray(item)) (value as Record<string, unknown>)[name] = item.map((reference) => typeof reference === "string" ? keys.get(reference) || reference : remapBackupKeys(reference, keys));
+    const record = value as Record<string, unknown>;
+    for (const [name, item] of Object.entries(record)) {
+        if (name === "generationHistoryRecordId" || name === "generationHistoryDetachedIdentity") delete record[name];
+        else if (name === "storageKey" && typeof item === "string") record[name] = keys.get(item) || item;
+        else if (name === "references" && Array.isArray(item)) record[name] = item.map((reference) => typeof reference === "string" ? keys.get(reference) || reference : remapBackupKeys(reference, keys));
+        else if ((name === "content" || name === "dataUrl") && typeof item === "string" && /^\/api\//.test(item)) {
+            if (name === "dataUrl") delete record[name];
+            else record[name] = "";
+        }
         else remapBackupKeys(item, keys);
     }
     return value;
