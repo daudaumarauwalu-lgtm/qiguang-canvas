@@ -8,9 +8,12 @@ import i18n from "@/i18n";
 import { appPopupLayer } from "@/lib/app-layers";
 import { cn } from "@/lib/utils";
 import { findChannelModel, modelOptionLabel, modelOptionName, selectableModelsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
+import { useSettingsDialogStore } from "@/stores/use-settings-dialog-store";
 import { usePlatformModelDirectory } from "@/hooks/use-platform-model-directory";
 import { remoteModelPickerState } from "@/services/platform-model-directory";
 import type { PlatformModel } from "@/services/api/platform";
+
+const EMPTY_LOCAL_MODEL_TEXT = "请在画面右上角配置模型中添加模型";
 
 type ModelPickerProps = {
     preserveValue?: boolean;
@@ -46,8 +49,17 @@ export function ModelPicker({ config, value, onChange, onUserChange, capability,
         () => Array.from(new Set([...(config.channelMode === "remote" ? remoteState.options : [...(capability ? [] : [value]), ...selectableModelsByCapability(config, capability)])].filter((model): model is string => Boolean(model)))),
         [capability, config, remoteState.options, value],
     );
-    const current = preserveValue && value ? value : config.channelMode === "remote" ? remoteState.selectedModel : options.includes(value || "") ? value! : options[0] || "";
-    const pickerPlaceholder = placeholder || t("settingsPanels.model.select");
+    const current =
+        config.channelMode === "remote"
+            ? preserveValue && value
+                ? value
+                : remoteState.selectedModel
+            : options.length === 0
+              ? ""
+              : options.includes(value || "")
+                ? value!
+                : options[0] || "";
+    const pickerPlaceholder = config.channelMode === "remote" ? placeholder || t("settingsPanels.model.select") : EMPTY_LOCAL_MODEL_TEXT;
     const selectFromUser = (model: string) => {
         const platformModel = platformModels.find((item) => item.id === model);
         if (platformModel && (platformModel.locked || optionDisabledReason?.(platformModel))) return;
@@ -162,19 +174,26 @@ export function ModelPicker({ config, value, onChange, onUserChange, capability,
                             })}
                         </DropdownMenu.RadioGroup>
                     ) : (
-                        <DropdownMenu.Item disabled className="cursor-default rounded-md px-2 py-1 text-sm text-muted-foreground outline-none data-[disabled]:opacity-60">
-                            {config.channelMode === "remote" ? (directory.status === "loading" ? "模型列表加载中" : "暂无可用远程模型") : emptyModelLabel(config, capability)}
+                        <DropdownMenu.Item
+                            className={cn(
+                                "rounded-md px-2 py-1.5 text-sm text-muted-foreground outline-none",
+                                config.channelMode !== "remote" ? "cursor-pointer hover:bg-accent hover:text-accent-foreground" : "cursor-default data-[disabled]:opacity-60",
+                            )}
+                            disabled={config.channelMode === "remote"}
+                            onSelect={() => {
+                                if (config.channelMode !== "remote") {
+                                    setOpen(false);
+                                    useSettingsDialogStore.getState().open({ category: "models" });
+                                }
+                            }}
+                        >
+                            {config.channelMode === "remote" ? (directory.status === "loading" ? "模型列表加载中" : "暂无可用远程模型") : EMPTY_LOCAL_MODEL_TEXT}
                         </DropdownMenu.Item>
                     )}
                 </DropdownMenu.Content>
             </DropdownMenu.Portal>
         </DropdownMenu.Root>
     );
-}
-
-function emptyModelLabel(config: AiConfig, capability?: ModelCapability) {
-    const label = capability ? i18n.t(`settingsPanels.model.capabilities.${capability}`) : "";
-    return i18n.t("settingsPanels.model.noMatch", { capability: label });
 }
 
 function ModelLabel({ config, model, platformModels }: { config: AiConfig; model: string; platformModels: PlatformModel[] }) {

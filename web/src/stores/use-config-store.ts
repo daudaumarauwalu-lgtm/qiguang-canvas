@@ -119,14 +119,14 @@ export const defaultConfig: AiConfig = {
     apiFormat: "openai",
     channels: initialDesktopManifest()?.channels || builtinFallbackChannels,
     model: "",
-    imageModel: initialDesktopManifest()?.defaultModels?.imageModel || "custom-openai-relay::gpt-image-1",
+    imageModel: initialDesktopManifest()?.defaultModels?.imageModel || "",
     videoModel: initialDesktopManifest()?.defaultModels?.videoModel || "",
     imageVariantId: "",
     videoVariantId: "",
     imageAspectRatio: "",
     videoAspectRatio: "",
-    textModel: initialDesktopManifest()?.defaultModels?.textModel || "custom-openai-relay::gpt-4o",
-    audioModel: initialDesktopManifest()?.defaultModels?.audioModel || "custom-openai-relay::tts-1",
+    textModel: initialDesktopManifest()?.defaultModels?.textModel || "",
+    audioModel: initialDesktopManifest()?.defaultModels?.audioModel || "",
     audioVoice: "alloy",
     audioFormat: "mp3",
     audioSpeed: "1",
@@ -277,7 +277,7 @@ export function resolveModelTemplate(config: AiConfig, value: string): CustomMod
 export function generationConfigProblem(config: AiConfig, model: string, _capability: ModelCapability) {
     const targetModel = model.trim();
     if (!targetModel) {
-        return "请先在右上角「设置 → 模型与渠道」中添加并选择模型";
+        return "请在画面右上角配置模型中添加模型";
     }
     const channel = resolveModelChannel(config, targetModel);
     if (channel.enabled === false) {
@@ -679,17 +679,29 @@ export function buildChannelRequestHeaders(channel?: Partial<ModelChannel>): Rec
 
 function normalizeChannels(config: AiConfig) {
     const persistedChannels = Array.isArray(config.channels) ? config.channels : [];
-    const channels = persistedChannels.map((channel, index) => {
-        if (isLegacyPlaceholderQiguangChannel(channel)) {
-            return createBuiltinQiguangChannel(channel.apiKey || "");
-        }
-        return createModelChannel({
-            ...channel,
-            id: channel.id || (index === 0 ? "default" : `channel-${index + 1}`),
-            name: channel.name || (index === 0 ? i18n.t("config.channels.defaultName") : i18n.t("config.channels.indexedName", { index: index + 1 })),
-            models: normalizeChannelModels(channel.models),
+    const channels = persistedChannels
+        .filter((channel) => {
+            // Drop untouched old placeholder custom-openai-relay so nodes cleanly start empty until user adds/selects models.
+            if (
+                channel?.id === "custom-openai-relay" &&
+                channel.baseUrl === "https://api.openai.com" &&
+                !String(channel.apiKey || "").trim()
+            ) {
+                return false;
+            }
+            return true;
+        })
+        .map((channel, index) => {
+            if (isLegacyPlaceholderQiguangChannel(channel)) {
+                return createBuiltinQiguangChannel(channel.apiKey || "");
+            }
+            return createModelChannel({
+                ...channel,
+                id: channel.id || (index === 0 ? "default" : `channel-${index + 1}`),
+                name: channel.name || (index === 0 ? i18n.t("config.channels.defaultName") : i18n.t("config.channels.indexedName", { index: index + 1 })),
+                models: normalizeChannelModels(channel.models),
+            });
         });
-    });
     if (!channels.length) {
         channels.push(createBuiltinQiguangChannel(config.apiKey || ""));
     }

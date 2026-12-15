@@ -7,10 +7,10 @@
     "fallbackNotice": "发现新版本时，若国内直连 GitHub 下载较慢，可前往群文件或备用网盘下载。"
   },
   "defaultModels": {
-    "imageModel": "custom-openai-relay::gpt-image-1",
+    "imageModel": "",
     "videoModel": "",
-    "textModel": "custom-openai-relay::gpt-4o",
-    "audioModel": "custom-openai-relay::tts-1"
+    "textModel": "",
+    "audioModel": ""
   },
   "channels": [
     {
@@ -131,37 +131,6 @@
           "ownerBy": "即梦",
           "description": "栖光售价：2.09元/次。Seed Audio 1.5；按次收费，支持文字生成、图片参考、音色参考、视频配音，失败自动退费。",
           "selected": false
-        }
-      ]
-    },
-    {
-      "id": "custom-openai-relay",
-      "name": "通用中转站（OpenAI 兼容）",
-      "description": "适用于大多数第三方 OpenAI 兼容中转站。只需修改接口地址（Base URL）、填入你的 API Key 即可使用，也可按需增删模型。",
-      "builtIn": false,
-      "enabled": true,
-      "baseUrl": "https://api.openai.com",
-      "apiKey": "",
-      "apiFormat": "openai",
-      "timeoutMs": 120000,
-      "models": [
-        {
-          "name": "gpt-image-1",
-          "displayName": "GPT-Image-1",
-          "capability": "image",
-          "protocol": "openai"
-        },
-        {
-          "name": "gpt-4o",
-          "displayName": "GPT-4o（识图与对话）",
-          "capability": "text",
-          "protocol": "openai"
-        },
-        {
-          "name": "tts-1",
-          "displayName": "TTS-1 语音合成",
-          "capability": "audio",
-          "protocol": "openai"
         }
       ]
     }
