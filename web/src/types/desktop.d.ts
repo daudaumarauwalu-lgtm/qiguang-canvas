@@ -8,8 +8,11 @@ export type DesktopRuntimeInfo = {
     dataDir: string;
     configDir: string;
     projectsDir: string;
+    agentExportsDir?: string;
     configFilePath: string;
+    agentMcpFilePath?: string;
     initialChannelsConfig?: ChannelConfigManifest;
+    agentMcpStatus?: DesktopAgentMcpStatus | null;
 };
 
 export type DesktopChannelTestResult = {
@@ -32,6 +35,32 @@ export type DesktopUpdateCheckResult = {
     message: string;
 };
 
+export type AgentExecutionMode = "auto" | "confirm_generation" | "confirm_all_writes";
+
+export type DesktopAgentMcpStatus = {
+    enabled: boolean;
+    running: boolean;
+    port: number;
+    configuredPort: number;
+    mcpUrl: string;
+    sseUrl: string;
+    restUrl: string;
+    helpUrl: string;
+    stdioScriptPath: string;
+    skillDirPath: string;
+    requireToken: boolean;
+    token: string;
+    executionMode: AgentExecutionMode;
+    error: string;
+};
+
+export type DesktopAgentToolRequest = {
+    requestId: string;
+    name: string;
+    args: Record<string, unknown>;
+    executionMode: AgentExecutionMode;
+};
+
 export type DesktopApi = {
     isDesktop: boolean;
     getRuntimeInfo: () => DesktopRuntimeInfo;
@@ -47,6 +76,32 @@ export type DesktopApi = {
     openConfigDir: () => Promise<{ ok: boolean }>;
     chooseDataDir: () => Promise<{ canceled: true } | { canceled: false; dataDir: string; restartRequired: boolean }>;
     openExternalUrl: (url: string) => Promise<{ ok: boolean }>;
+    getAgentMcpStatus: () => Promise<DesktopAgentMcpStatus | null>;
+    updateAgentMcpSettings: (patch: {
+        enabled?: boolean;
+        port?: number;
+        requireToken?: boolean;
+        regenerateToken?: boolean;
+        executionMode?: AgentExecutionMode;
+    }) => Promise<DesktopAgentMcpStatus | null>;
+    installAgentSkill: (targetRootDirs?: string[]) => Promise<{ ok: boolean; installedPaths: string[] }>;
+    openAgentSkillDir: () => Promise<{ ok: boolean; error?: string }>;
+    readLocalFileForAgent: (filePath: string) => Promise<{
+        ok: boolean;
+        filePath: string;
+        fileName: string;
+        mimeType: string;
+        bytes: number;
+        bufferBase64: string;
+    }>;
+    exportAgentMediaFile: (payload: {
+        bytesBase64: string;
+        mimeType: string;
+        suggestedName?: string;
+        outputDir?: string;
+    }) => Promise<{ ok: boolean; localFilePath: string; bytes: number; mimeType: string }>;
+    notifyAgentBridgeReady: () => void;
+    onAgentToolRequest: (handler: (request: DesktopAgentToolRequest) => Promise<unknown> | unknown) => () => void;
 };
 
 declare global {

@@ -1,14 +1,19 @@
+const crypto = require("node:crypto");
+const os = require("node:os");
 const path = require("node:path");
 const fs = require("node:fs");
 const { pathToFileURL } = require("node:url");
 const { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, shell } = require("electron");
 
+const { createAgentMcpServerManager } = require("./agent-mcp-server.cjs");
+const { scrubModelsManifest } = require("./agent-mcp-tools.cjs");
 const { startLocalProxyServer, testChannelConnection } = require("./local-proxy.cjs");
 const {
     checkGithubReleaseUpdate,
     ensureDir,
     ensureInitialConfigFiles,
     getBundledResourceDir,
+    installAgentSkillFiles,
     readJsonSafe,
     resolveDataDir,
     saveCustomDataDirPointer,
@@ -52,10 +57,16 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 const bundledRoot = getBundledResourceDir(app.isPackaged, process.resourcesPath, projectRoot);
-const { configDir, projectsDir, channelsFile, updateFile } = ensureInitialConfigFiles(dataDir, bundledRoot);
+const { configDir, projectsDir, agentExportsDir, channelsFile, updateFile, agentMcpFile } = ensureInitialConfigFiles(dataDir, bundledRoot);
+const stdioScriptPath = path.join(bundledRoot, "scripts", "qiguang-mcp-stdio.mjs");
+const skillDirPath = path.join(bundledRoot, "skills", "qiguang-canvas");
 
 let proxyInfo = null;
 let mainWindow = null;
+let agentMcpManager = null;
+let rendererBridgeReady = false;
+const rendererBridgeWaiters = [];
+const pendingAgentRequests = new Map();
 
 function readChannelsConfigSync() {
     const current = readJsonSafe(channelsFile);
@@ -73,9 +84,131 @@ function getRuntimeSnapshot() {
         dataDir,
         configDir,
         projectsDir,
+        agentExportsDir,
         configFilePath: channelsFile,
+        agentMcpFilePath: agentMcpFile,
         initialChannelsConfig: readChannelsConfigSync(),
+        agentMcpStatus: agentMcpManager ? agentMcpManager.getStatus() : null,
     };
+}
+
+function guessMimeTypeFromExt(filePath) {
+    const ext = path.extname(String(filePath || "")).toLowerCase();
+    const map = {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+        ".bmp": "image/bmp",
+        ".avif": "image/avif",
+        ".svg": "image/svg+xml",
+        ".mp4": "video/mp4",
+        ".mov": "video/quicktime",
+        ".webm": "video/webm",
+        ".mkv": "video/x-matroska",
+        ".mp3": "audio/mpeg",
+        ".wav": "audio/wav",
+        ".ogg": "audio/ogg",
+        ".m4a": "audio/mp4",
+        ".aac": "audio/aac",
+        ".flac": "audio/flac",
+    };
+    return map[ext] || "application/octet-stream";
+}
+
+function extensionFromMimeType(mimeType) {
+    const clean = String(mimeType || "").split(";")[0].trim().toLowerCase();
+    const map = {
+        "image/png": ".png",
+        "image/jpeg": ".jpg",
+        "image/webp": ".webp",
+        "image/gif": ".gif",
+        "image/bmp": ".bmp",
+        "image/avif": ".avif",
+        "image/svg+xml": ".svg",
+        "video/mp4": ".mp4",
+        "video/quicktime": ".mov",
+        "video/webm": ".webm",
+        "audio/mpeg": ".mp3",
+        "audio/mp3": ".mp3",
+        "audio/wav": ".wav",
+        "audio/ogg": ".ogg",
+        "audio/mp4": ".m4a",
+        "audio/aac": ".aac",
+        "audio/flac": ".flac",
+    };
+    return map[clean] || ".bin";
+}
+
+function markRendererBridgeReady() {
+    rendererBridgeReady = true;
+    while (rendererBridgeWaiters.length) {
+        const resolve = rendererBridgeWaiters.shift();
+        try {
+            resolve();
+        } catch {}
+    }
+}
+
+async function waitForRendererBridge(timeoutMs = 20000) {
+    if (rendererBridgeReady && mainWindow && !mainWindow.isDestroyed()) return true;
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        if (!mainWindow || mainWindow.isDestroyed()) return false;
+        if (rendererBridgeReady) return true;
+        if (!mainWindow.webContents.isLoadingMainFrame()) {
+            try {
+                const mounted = await mainWindow.webContents.executeJavaScript("Boolean(window.__qiguangAgentBridgeMounted)", true);
+                if (mounted) {
+                    markRendererBridgeReady();
+                    return true;
+                }
+            } catch {}
+        }
+        await new Promise((r) => setTimeout(r, 150));
+    }
+    return Boolean(rendererBridgeReady && mainWindow && !mainWindow.isDestroyed());
+}
+
+async function dispatchAgentToolToRenderer(name, args, { settings }) {
+    if (name === "list_models") {
+        return scrubModelsManifest(readChannelsConfigSync());
+    }
+
+    const ready = await waitForRendererBridge(10000);
+    if (!ready || !mainWindow || mainWindow.isDestroyed()) {
+        throw new Error("栖光画境画布界面尚未就绪，请稍后再试");
+    }
+
+    const requestId = crypto.randomUUID();
+    const waitSeconds = args?.waitForCompletion ? Math.min(600, Math.max(10, Number(args.timeoutSeconds) || 120)) : 45;
+    const timeoutMs = (waitSeconds + 15) * 1000;
+
+    return await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+            pendingAgentRequests.delete(requestId);
+            reject(new Error(`画布执行工具「${name}」超时（>${waitSeconds} 秒）`));
+        }, timeoutMs);
+
+        pendingAgentRequests.set(requestId, {
+            resolve: (result) => {
+                clearTimeout(timer);
+                resolve(result);
+            },
+            reject: (err) => {
+                clearTimeout(timer);
+                reject(err);
+            },
+        });
+
+        mainWindow.webContents.send("qiguang:agent-tool-request", {
+            requestId,
+            name,
+            args: args || {},
+            executionMode: settings?.executionMode || "auto",
+        });
+    });
 }
 
 function resolveWebAssetPath(requestUrl) {
@@ -107,11 +240,17 @@ function createMainWindow() {
             nodeIntegration: false,
             sandbox: false,
             spellcheck: false,
+            backgroundThrottling: false,
         },
     });
 
+    rendererBridgeReady = false;
+    win.webContents.on("did-start-loading", () => {
+        rendererBridgeReady = false;
+    });
+
     win.once("ready-to-show", () => {
-        if (!process.argv.includes("--smoke-test")) {
+        if (!process.argv.includes("--smoke-test") && process.env.QIGUANG_HIDE_WINDOW !== "1") {
             win.show();
         }
     });
@@ -235,6 +374,98 @@ function registerIpcHandlers() {
         await shell.openExternal(value);
         return { ok: true };
     });
+
+    ipcMain.on("qiguang:agent-bridge-ready", () => {
+        markRendererBridgeReady();
+    });
+
+    ipcMain.on("qiguang:agent-tool-response", (_event, payload) => {
+        if (!payload || !payload.requestId) return;
+        const pending = pendingAgentRequests.get(payload.requestId);
+        if (!pending) return;
+        pendingAgentRequests.delete(payload.requestId);
+        if (payload.error) {
+            pending.reject(new Error(String(payload.error)));
+        } else {
+            pending.resolve(payload.result);
+        }
+    });
+
+    ipcMain.handle("qiguang:get-agent-mcp-status", () => {
+        return agentMcpManager ? agentMcpManager.getStatus() : null;
+    });
+
+    ipcMain.handle("qiguang:update-agent-mcp-settings", async (_event, patch) => {
+        if (!agentMcpManager) return null;
+        return await agentMcpManager.updateSettings(patch);
+    });
+
+    ipcMain.handle("qiguang:install-agent-skill", async (_event, targetRootDirs) => {
+        const installedPaths = installAgentSkillFiles({
+            sourceSkillDir: skillDirPath,
+            homeDir: os.homedir(),
+            targetRootDirs: Array.isArray(targetRootDirs) ? targetRootDirs : undefined,
+        });
+        return { ok: true, installedPaths };
+    });
+
+    ipcMain.handle("qiguang:open-agent-skill-dir", async () => {
+        if (!fs.existsSync(skillDirPath)) return { ok: false, error: "未找到技能目录" };
+        const err = await shell.openPath(skillDirPath);
+        return { ok: !err, error: err || "" };
+    });
+
+    ipcMain.handle("qiguang:agent-read-local-file", async (_event, rawPath) => {
+        const filePath = path.resolve(String(rawPath || "").trim());
+        if (!filePath || !fs.existsSync(filePath)) {
+            throw new Error(`找不到本地文件：${rawPath}`);
+        }
+        const stat = fs.statSync(filePath);
+        if (!stat.isFile()) {
+            throw new Error(`目标路径不是有效文件：${rawPath}`);
+        }
+        if (stat.size > 200 * 1024 * 1024) {
+            throw new Error("单个文件超过 200MB 上限");
+        }
+        const buf = fs.readFileSync(filePath);
+        return {
+            ok: true,
+            filePath,
+            fileName: path.basename(filePath),
+            mimeType: guessMimeTypeFromExt(filePath),
+            bytes: buf.length,
+            bufferBase64: buf.toString("base64"),
+        };
+    });
+
+    ipcMain.handle("qiguang:agent-export-media-file", async (_event, payload) => {
+        const bytesBase64 = String(payload?.bytesBase64 || "");
+        if (!bytesBase64) throw new Error("媒体内容为空");
+        const buf = Buffer.from(bytesBase64, "base64");
+        const mimeType = String(payload?.mimeType || "application/octet-stream");
+        const ext = extensionFromMimeType(mimeType);
+        const requestedDir = typeof payload?.outputDir === "string" && payload.outputDir.trim()
+            ? path.resolve(payload.outputDir.trim())
+            : agentExportsDir;
+        ensureDir(requestedDir);
+        const rawStem = String(payload?.suggestedName || `qiguang-${Date.now()}`)
+            .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_")
+            .replace(/\.[a-z0-9]{1,8}$/i, "")
+            .slice(0, 80) || "export";
+        let targetFile = path.join(requestedDir, `${rawStem}${ext}`);
+        let counter = 1;
+        while (fs.existsSync(targetFile)) {
+            targetFile = path.join(requestedDir, `${rawStem}-${counter}${ext}`);
+            counter += 1;
+        }
+        fs.writeFileSync(targetFile, buf);
+        return {
+            ok: true,
+            localFilePath: targetFile,
+            bytes: buf.length,
+            mimeType,
+        };
+    });
 }
 
 async function runSmokeCheck(win) {
@@ -253,12 +484,15 @@ async function runSmokeCheck(win) {
                 if (probe && probe.bodyLength > 0) break;
             }
             const bodyPreview = String(probe?.bodyPreview || "");
+            const mcpStatus = agentMcpManager ? agentMcpManager.getStatus() : null;
             const report = {
                 ...probe,
                 dataDir,
                 configFileExists: fs.existsSync(channelsFile),
                 hasNoLoginBlock: !bodyPreview.includes("暂时无法确认登录状态") && !bodyPreview.includes("暂时无法连接账号服务"),
                 proxyBaseUrl: proxyInfo?.proxyBaseUrl || "",
+                agentMcpUrl: mcpStatus?.mcpUrl || "",
+                agentMcpRunning: Boolean(mcpStatus?.running),
             };
             if (process.env.QIGUANG_SMOKE_OUT) {
                 fs.writeFileSync(process.env.QIGUANG_SMOKE_OUT, JSON.stringify(report, null, 2), "utf8");
@@ -282,6 +516,13 @@ app.whenReady().then(async () => {
     });
 
     proxyInfo = await startLocalProxyServer();
+    agentMcpManager = createAgentMcpServerManager({
+        agentMcpFile,
+        dispatchTool: dispatchAgentToolToRenderer,
+        stdioScriptPath,
+        skillDirPath,
+    });
+    await agentMcpManager.start();
     registerIpcHandlers();
     mainWindow = createMainWindow();
 
@@ -291,6 +532,10 @@ app.whenReady().then(async () => {
 });
 
 app.on("window-all-closed", async () => {
+    if (agentMcpManager) {
+        await agentMcpManager.stop().catch(() => {});
+        agentMcpManager = null;
+    }
     if (proxyInfo) {
         await proxyInfo.close().catch(() => {});
         proxyInfo = null;

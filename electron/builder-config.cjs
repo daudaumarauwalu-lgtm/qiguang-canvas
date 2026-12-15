@@ -26,6 +26,14 @@ module.exports = {
             from: "examples",
             to: "examples",
         },
+        {
+            from: "scripts",
+            to: "scripts",
+        },
+        {
+            from: "skills",
+            to: "skills",
+        },
     ],
     win: {
         signAndEditExecutable: false,

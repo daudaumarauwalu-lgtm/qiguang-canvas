@@ -1,12 +1,13 @@
 import type { CSSProperties, ComponentProps, KeyboardEvent, ReactNode, RefObject } from "react";
 import { useRef } from "react";
 import { Button, Switch } from "antd";
-import { Cpu, Eraser, HardDrive, Keyboard, MousePointer2, Palette, Type, Volume2, type LucideIcon } from "lucide-react";
+import { Bot, Cpu, Eraser, HardDrive, Keyboard, MousePointer2, Palette, Type, Volume2, type LucideIcon } from "lucide-react";
 
 import { CanvasAppearancePanel } from "./canvas-appearance-panel";
 import { CanvasFontSizeSettings } from "./canvas-font-size-settings";
 import styles from "./canvas-settings-panel.module.css";
 import { ParameterSlider } from "@/components/parameter-slider";
+import { AgentMcpSettingsPanel } from "@/components/settings/agent-mcp-settings-panel";
 import { ModelChannelSettingsPanel } from "@/components/settings/model-channel-settings-panel";
 import { LocalStorageAboutPanel } from "@/components/settings/local-storage-about-panel";
 import { SettingsHelp } from "@/components/settings-help";
@@ -20,6 +21,7 @@ export type CanvasSettingsAppearance = ComponentProps<typeof CanvasAppearancePan
 
 const settingsCategories: { id: SettingsCategory; label: string; Icon: LucideIcon; description: string; group: string }[] = [
     { group: "模型与本地数据", id: "models", label: "模型与渠道", Icon: Cpu, description: "配置中转站接口地址、API Key，一键导入导出 JSON 配置单并测试连通性。" },
+    { group: "模型与本地数据", id: "agent", label: "Agent 接入 (MCP)", Icon: Bot, description: "开启本机通用 MCP 接口，让桌面上任何 AI Agent 都能直接控制画布连线、自动排版与创作。" },
     { group: "模型与本地数据", id: "storage", label: "本地存储与更新", Icon: HardDrive, description: "查看并修改本地数据保存位置，检查软件更新与备用下载渠道。" },
     { group: "画布设置", id: "appearance", label: "外观", Icon: Palette, description: "选择适合你的画布皮肤与背景。" },
     { group: "画布设置", id: "playback", label: "播放", Icon: Volume2, description: "设置画布提示音和视频播放习惯。" },
@@ -72,6 +74,7 @@ export function CanvasSettingsPanel({
 
     const content: Partial<Record<SettingsCategory, ReactNode>> = {
         models: <ModelChannelSettingsPanel />,
+        agent: <AgentMcpSettingsPanel />,
         storage: <LocalStorageAboutPanel />,
         playback: (
             <div className={styles.stack}>

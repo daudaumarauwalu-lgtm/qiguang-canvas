@@ -4,7 +4,7 @@ export type SettingsCategory = "models" | "storage" | "playback" | "appearance" 
 type SettingsRequest = { category: SettingsCategory; projectId?: string; onContinue?: () => void };
 
 function normalizeCategory(category: SettingsCategory): SettingsCategory {
-    if (category === "recharge" || category === "usage" || category === "agent") return "models";
+    if (category === "recharge" || category === "usage") return "models";
     return category;
 }
 

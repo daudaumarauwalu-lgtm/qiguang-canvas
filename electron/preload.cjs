@@ -23,4 +23,26 @@ contextBridge.exposeInMainWorld("desktopApi", {
     openConfigDir: () => ipcRenderer.invoke("qiguang:open-config-dir"),
     chooseDataDir: () => ipcRenderer.invoke("qiguang:choose-data-dir"),
     openExternalUrl: (url) => ipcRenderer.invoke("qiguang:open-external-url", url),
+    getAgentMcpStatus: () => ipcRenderer.invoke("qiguang:get-agent-mcp-status"),
+    updateAgentMcpSettings: (patch) => ipcRenderer.invoke("qiguang:update-agent-mcp-settings", patch),
+    installAgentSkill: (targetRootDirs) => ipcRenderer.invoke("qiguang:install-agent-skill", targetRootDirs),
+    openAgentSkillDir: () => ipcRenderer.invoke("qiguang:open-agent-skill-dir"),
+    readLocalFileForAgent: (filePath) => ipcRenderer.invoke("qiguang:agent-read-local-file", filePath),
+    exportAgentMediaFile: (payload) => ipcRenderer.invoke("qiguang:agent-export-media-file", payload),
+    notifyAgentBridgeReady: () => ipcRenderer.send("qiguang:agent-bridge-ready"),
+    onAgentToolRequest: (handler) => {
+        const listener = (_event, request) => {
+            Promise.resolve()
+                .then(() => handler(request))
+                .then(
+                    (result) => ipcRenderer.send("qiguang:agent-tool-response", { requestId: request.requestId, result }),
+                    (error) => ipcRenderer.send("qiguang:agent-tool-response", {
+                        requestId: request.requestId,
+                        error: error instanceof Error ? error.message : String(error),
+                    }),
+                );
+        };
+        ipcRenderer.on("qiguang:agent-tool-request", listener);
+        return () => ipcRenderer.removeListener("qiguang:agent-tool-request", listener);
+    },
 });

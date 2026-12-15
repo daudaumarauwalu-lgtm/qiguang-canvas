@@ -84,6 +84,7 @@ function getBundledResourceDir(isPackaged, resourcesPath, projectRoot) {
 function ensureInitialConfigFiles(dataDir, bundledRoot) {
     const configDir = ensureDir(path.join(dataDir, "config"));
     const projectsDir = ensureDir(path.join(dataDir, "projects"));
+    const agentExportsDir = ensureDir(path.join(dataDir, "agent-exports"));
 
     const channelsFile = path.join(configDir, "channels-config.json");
     const defaultChannelsSource = path.join(bundledRoot, "config", "default-channels.json");
@@ -97,7 +98,49 @@ function ensureInitialConfigFiles(dataDir, bundledRoot) {
         fs.copyFileSync(defaultUpdateSource, updateFile);
     }
 
-    return { configDir, projectsDir, channelsFile, updateFile };
+    const agentMcpFile = path.join(configDir, "agent-mcp.json");
+
+    return { configDir, projectsDir, agentExportsDir, channelsFile, updateFile, agentMcpFile };
+}
+
+function copyDirRecursive(srcDir, destDir) {
+    ensureDir(destDir);
+    const entries = fs.readdirSync(srcDir, { withFileTypes: true });
+    for (const entry of entries) {
+        const srcPath = path.join(srcDir, entry.name);
+        const destPath = path.join(destDir, entry.name);
+        if (entry.isDirectory()) {
+            copyDirRecursive(srcPath, destPath);
+        } else if (entry.isFile()) {
+            fs.copyFileSync(srcPath, destPath);
+        }
+    }
+}
+
+function installAgentSkillFiles({ sourceSkillDir, homeDir, targetRootDirs }) {
+    if (!sourceSkillDir || !fs.existsSync(sourceSkillDir)) {
+        throw new Error("未找到内置画布技能模板目录");
+    }
+    const destinations = [];
+    if (Array.isArray(targetRootDirs) && targetRootDirs.length) {
+        for (const rootDir of targetRootDirs) {
+            destinations.push(path.join(rootDir, "qiguang-canvas"));
+        }
+    } else if (homeDir) {
+        destinations.push(path.join(homeDir, ".agents", "skills", "qiguang-canvas"));
+        for (const agentRoot of [".codex", ".claude"]) {
+            const parent = path.join(homeDir, agentRoot);
+            if (fs.existsSync(parent)) {
+                destinations.push(path.join(parent, "skills", "qiguang-canvas"));
+            }
+        }
+    }
+    const installedPaths = [];
+    for (const dest of destinations) {
+        copyDirRecursive(sourceSkillDir, dest);
+        installedPaths.push(dest);
+    }
+    return installedPaths;
 }
 
 function parseSemverParts(version) {
@@ -211,6 +254,7 @@ module.exports = {
     saveCustomDataDirPointer,
     getBundledResourceDir,
     ensureInitialConfigFiles,
+    installAgentSkillFiles,
     isNewerVersion,
     checkGithubReleaseUpdate,
 };
