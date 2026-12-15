@@ -43,6 +43,7 @@ export type ChannelModel = {
     group?: string;
     groupTag?: string;
     modelFamily?: string;
+    ownerBy?: string;
     description?: string;
     selected?: boolean;
     template?: CustomModelTemplate;
@@ -228,6 +229,7 @@ function cloneModelForExport(model: ChannelModel): ChannelModel {
         ...(model.group ? { group: model.group } : {}),
         ...(model.groupTag ? { groupTag: model.groupTag } : {}),
         ...(model.modelFamily ? { modelFamily: model.modelFamily } : {}),
+        ...(model.ownerBy ? { ownerBy: model.ownerBy } : {}),
         ...(model.description ? { description: model.description } : {}),
         ...(model.selected !== undefined ? { selected: model.selected } : {}),
         ...(model.script ? { script: model.script } : {}),
@@ -343,6 +345,7 @@ function normalizeModel(raw: Partial<ChannelModel>): ChannelModel | null {
         ...(typeof raw.group === "string" && raw.group.trim() ? { group: raw.group.trim() } : {}),
         ...(typeof raw.groupTag === "string" && raw.groupTag.trim() ? { groupTag: raw.groupTag.trim() } : {}),
         ...(typeof raw.modelFamily === "string" && raw.modelFamily.trim() ? { modelFamily: raw.modelFamily.trim() } : {}),
+        ...(typeof raw.ownerBy === "string" && raw.ownerBy.trim() ? { ownerBy: raw.ownerBy.trim() } : {}),
         ...(typeof raw.description === "string" && raw.description.trim() ? { description: raw.description.trim() } : {}),
         ...(typeof raw.selected === "boolean" ? { selected: raw.selected } : {}),
         ...(raw.template && typeof raw.template === "object" ? { template: raw.template } : {}),
@@ -379,6 +382,7 @@ function mergeChannelModels(
                 group: normalized.group || prev.group,
                 groupTag: normalized.groupTag || prev.groupTag,
                 modelFamily: normalized.modelFamily || prev.modelFamily,
+                ownerBy: normalized.ownerBy || prev.ownerBy,
                 description: normalized.description || prev.description,
                 selected: prev.selected !== undefined ? prev.selected : normalized.selected,
                 template: normalized.template || prev.template,

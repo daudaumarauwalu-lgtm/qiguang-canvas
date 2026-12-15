@@ -261,3 +261,66 @@ test("多分组同名模型去重、按勾选状态过滤画布下拉框，且�
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
 });
+
+test("栖光模型广场 /api/pricing 解析：动态读取新增分组与新增模型，并保留用户已有勾选状态", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "qg-pricing-parse-"));
+    try {
+        const outFile = path.join(tmpDir, "preset.cjs");
+        await esbuild.build({
+            entryPoints: [path.resolve("web/src/lib/qiguang-relay-preset.ts")],
+            outfile: outFile,
+            bundle: true,
+            format: "cjs",
+            platform: "node",
+            alias: { "@": path.resolve("web/src") },
+        });
+        const presetMod = require(outFile);
+
+        const existingModels = [
+            { id: "seedance2.5-A@稳定", name: "seedance2.5-A", capability: "video", group: "稳定", selected: true },
+        ];
+        const mockPricingPayload = {
+            success: true,
+            pricing_version: "v2",
+            auto_groups: ["稳定"],
+            usable_group: { 稳定: "稳定", 特惠: "特惠" },
+            group_ratio: { 稳定: 1, 特惠: 0.5 },
+            data: [
+                {
+                    model_name: "seedance2.5-A",
+                    description: "即梦旗舰视频",
+                    tags: "视频模型",
+                    owner_by: "即梦",
+                    enable_groups: ["稳定", "特惠"],
+                    media_kind: "video",
+                },
+                {
+                    model_name: "new-image-x",
+                    description: "新上架图片模型",
+                    tags: "图片模型",
+                    owner_by: "新厂商",
+                    enable_groups: ["特惠"],
+                    media_kind: "image",
+                },
+            ],
+        };
+
+        const parsed = presetMod.parseQiguangPricingResponse(mockPricingPayload, existingModels);
+        assert.equal(parsed.groups.length, 2);
+        assert.deepEqual(parsed.groups[0], { name: "稳定", label: "稳定", ratio: 1 });
+        assert.deepEqual(parsed.groups[1], { name: "特惠", label: "特惠", ratio: 0.5 });
+
+        assert.equal(parsed.models.length, 3);
+        const stableModel = parsed.models.find((m) => m.id === "seedance2.5-A@稳定");
+        const promoSameModel = parsed.models.find((m) => m.id === "seedance2.5-A@特惠");
+        const newImg = parsed.models.find((m) => m.id === "new-image-x@特惠");
+
+        assert.equal(stableModel.selected, true);
+        assert.equal(promoSameModel.selected, false);
+        assert.equal(promoSameModel.groupTag, "x0.5");
+        assert.equal(newImg.capability, "image");
+        assert.equal(newImg.ownerBy, "新厂商");
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});

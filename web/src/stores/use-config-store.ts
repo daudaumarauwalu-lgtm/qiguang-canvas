@@ -119,14 +119,14 @@ export const defaultConfig: AiConfig = {
     apiFormat: "openai",
     channels: initialDesktopManifest()?.channels || builtinFallbackChannels,
     model: "",
-    imageModel: initialDesktopManifest()?.defaultModels?.imageModel || "qiguang-official::gpt-image-1@official",
-    videoModel: initialDesktopManifest()?.defaultModels?.videoModel || "qiguang-official::sora-2@official",
+    imageModel: initialDesktopManifest()?.defaultModels?.imageModel || "custom-openai-relay::gpt-image-1",
+    videoModel: initialDesktopManifest()?.defaultModels?.videoModel || "",
     imageVariantId: "",
     videoVariantId: "",
     imageAspectRatio: "",
     videoAspectRatio: "",
-    textModel: initialDesktopManifest()?.defaultModels?.textModel || "qiguang-official::gpt-4o-mini@eco",
-    audioModel: initialDesktopManifest()?.defaultModels?.audioModel || "qiguang-official::minimax-speech-02@official",
+    textModel: initialDesktopManifest()?.defaultModels?.textModel || "custom-openai-relay::gpt-4o",
+    audioModel: initialDesktopManifest()?.defaultModels?.audioModel || "custom-openai-relay::tts-1",
     audioVoice: "alloy",
     audioFormat: "mp3",
     audioSpeed: "1",
@@ -505,6 +505,7 @@ export function normalizeChannelModels(models: Array<string | ChannelModel> | un
         const group = typeof item === "string" ? undefined : item.group?.trim() || undefined;
         const groupTag = typeof item === "string" ? undefined : item.groupTag?.trim() || undefined;
         const modelFamily = typeof item === "string" ? undefined : item.modelFamily?.trim() || undefined;
+        const ownerBy = typeof item === "string" ? undefined : item.ownerBy?.trim() || undefined;
         const description = typeof item === "string" ? undefined : item.description?.trim() || undefined;
         const selected = typeof item === "string" ? undefined : typeof item.selected === "boolean" ? item.selected : undefined;
         const protocol =
@@ -525,6 +526,7 @@ export function normalizeChannelModels(models: Array<string | ChannelModel> | un
             ...(group ? { group } : {}),
             ...(groupTag ? { groupTag } : {}),
             ...(modelFamily ? { modelFamily } : {}),
+            ...(ownerBy ? { ownerBy } : {}),
             ...(description ? { description } : {}),
             ...(selected !== undefined ? { selected } : {}),
             ...(template ? { template } : {}),
