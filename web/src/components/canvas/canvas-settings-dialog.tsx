@@ -28,7 +28,8 @@ export function CanvasSettingsDialog({
             title="栖光画境 · 设置与模型配置"
             footer={null}
             centered
-            width={1080}
+            width={1120}
+            className="max-w-[calc(100vw-32px)]"
             onCancel={close}
             wrapProps={{ "data-canvas-wheel-capture": true, "data-canvas-shortcuts-ignore": true }}
         >

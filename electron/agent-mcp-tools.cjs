@@ -76,14 +76,21 @@ function scrubModelsManifest(manifest, defaultModels = {}) {
         const hasApiKey = Boolean(String(ch.apiKey || "").trim());
         const ready = enabled && hasBaseUrl && hasApiKey;
         const models = Array.isArray(ch.models)
-            ? ch.models.map((m) => ({
-                  id: `${ch.id}::${m.name}`,
-                  modelName: m.name,
-                  displayName: m.displayName || m.name,
-                  capability: m.capability || "text",
-                  protocol: m.protocol || ch.apiFormat || "openai",
-                  ready,
-              }))
+            ? ch.models
+                  .filter((m) => m && m.selected !== false)
+                  .map((m) => {
+                      const key = String(m.id || m.name || "").trim();
+                      return {
+                          id: `${ch.id}::${key}`,
+                          modelName: m.name,
+                          displayName: m.displayName || m.name,
+                          capability: m.capability || "text",
+                          protocol: m.protocol || ch.apiFormat || "openai",
+                          ...(m.group ? { group: m.group } : {}),
+                          ...(m.modelFamily ? { modelFamily: m.modelFamily } : {}),
+                          ready,
+                      };
+                  })
             : [];
         return {
             id: ch.id,

@@ -10,7 +10,7 @@ import { clampVideoSeconds, computeVideoSize, inferVideoRatio } from "@/lib/medi
 import { getMediaBlob, isMediaFetchAccessError, readMediaMeta, resolveMediaUrl, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { imageToDataUrl } from "@/services/image-storage";
 import { canvasCloudMediaContentPathForStorageKey } from "@/services/canvas-cloud-media-identity";
-import { boolConfig, buildApiUrl, buildChannelRequestHeaders, modelOptionName, resolveModelChannel, resolveModelRequestConfig, resolveModelScript, resolveModelTemplate, withLocalProxy, type AiConfig } from "@/stores/use-config-store";
+import { boolConfig, buildApiUrl, buildChannelRequestHeaders, findChannelModel, modelOptionName, resolveModelChannel, resolveModelRequestConfig, resolveModelScript, resolveModelTemplate, withLocalProxy, type AiConfig } from "@/stores/use-config-store";
 import { runCustomModelTemplate } from "./custom-template-runner";
 import { runModelPlugin } from "./model-plugin";
 import type { ReferenceImage } from "@/types/image";
@@ -411,7 +411,7 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     const audios = await Promise.all((options?.audios || []).map((audio) => referenceMediaToFile(audio, "ref.mp3", "invalidReferenceAudio", options)));
     const mode = resolveVideoMode(config.videoMode, images.length);
     const body = new FormData();
-    body.append("model", modelOptionName(model));
+    body.append("model", findChannelModel(config, model)?.model.name || modelOptionName(model));
     body.append("prompt", prompt);
     body.append("seconds", normalizeVideoSeconds(config.videoSeconds));
     body.append("size", normalizeVideoSize(config.size, config.vquality) || "1280x720");

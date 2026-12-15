@@ -40,6 +40,11 @@ export type ChannelModel = {
     displayName?: string;
     capability: ModelCapability;
     protocol?: ChannelModelProtocol;
+    group?: string;
+    groupTag?: string;
+    modelFamily?: string;
+    description?: string;
+    selected?: boolean;
     template?: CustomModelTemplate;
     script?: string;
 };
@@ -220,6 +225,11 @@ function cloneModelForExport(model: ChannelModel): ChannelModel {
         ...(model.displayName ? { displayName: model.displayName } : {}),
         capability: model.capability,
         ...(model.protocol ? { protocol: model.protocol } : {}),
+        ...(model.group ? { group: model.group } : {}),
+        ...(model.groupTag ? { groupTag: model.groupTag } : {}),
+        ...(model.modelFamily ? { modelFamily: model.modelFamily } : {}),
+        ...(model.description ? { description: model.description } : {}),
+        ...(model.selected !== undefined ? { selected: model.selected } : {}),
         ...(model.script ? { script: model.script } : {}),
     };
     if (model.template) {
@@ -311,6 +321,10 @@ function normalizeCapability(value: unknown, name: string): ModelCapability {
     return "text";
 }
 
+function channelModelIdentity(model: Pick<ChannelModel, "id" | "name">): string {
+    return model.id?.trim() || model.name.trim();
+}
+
 function normalizeModel(raw: Partial<ChannelModel>): ChannelModel | null {
     const name = String(raw?.name || "").trim();
     if (!name) return null;
@@ -326,6 +340,11 @@ function normalizeModel(raw: Partial<ChannelModel>): ChannelModel | null {
         ...(typeof raw.displayName === "string" && raw.displayName.trim() ? { displayName: raw.displayName.trim() } : {}),
         capability: normalizeCapability(raw.capability, name),
         ...(protocol ? { protocol } : {}),
+        ...(typeof raw.group === "string" && raw.group.trim() ? { group: raw.group.trim() } : {}),
+        ...(typeof raw.groupTag === "string" && raw.groupTag.trim() ? { groupTag: raw.groupTag.trim() } : {}),
+        ...(typeof raw.modelFamily === "string" && raw.modelFamily.trim() ? { modelFamily: raw.modelFamily.trim() } : {}),
+        ...(typeof raw.description === "string" && raw.description.trim() ? { description: raw.description.trim() } : {}),
+        ...(typeof raw.selected === "boolean" ? { selected: raw.selected } : {}),
         ...(raw.template && typeof raw.template === "object" ? { template: raw.template } : {}),
         ...(typeof raw.script === "string" && raw.script.trim() ? { script: raw.script.trim() } : {}),
     };
@@ -336,8 +355,8 @@ function mergeChannelModels(
     incomingModels: ChannelModel[],
 ): { models: ChannelModel[]; addedModels: number; updatedModels: number } {
     const result = existingModels.map((item) => ({ ...item }));
-    const indexByName = new Map<string, number>();
-    result.forEach((m, idx) => indexByName.set(m.name.trim(), idx));
+    const indexByIdentity = new Map<string, number>();
+    result.forEach((m, idx) => indexByIdentity.set(channelModelIdentity(m), idx));
 
     let addedModels = 0;
     let updatedModels = 0;
@@ -345,9 +364,10 @@ function mergeChannelModels(
     for (const rawIncoming of incomingModels) {
         const normalized = normalizeModel(rawIncoming);
         if (!normalized) continue;
-        const existingIndex = indexByName.get(normalized.name);
+        const identity = channelModelIdentity(normalized);
+        const existingIndex = indexByIdentity.get(identity);
         if (existingIndex === undefined) {
-            indexByName.set(normalized.name, result.length);
+            indexByIdentity.set(identity, result.length);
             result.push(normalized);
             addedModels += 1;
         } else {
@@ -356,6 +376,11 @@ function mergeChannelModels(
                 ...prev,
                 ...normalized,
                 displayName: normalized.displayName || prev.displayName,
+                group: normalized.group || prev.group,
+                groupTag: normalized.groupTag || prev.groupTag,
+                modelFamily: normalized.modelFamily || prev.modelFamily,
+                description: normalized.description || prev.description,
+                selected: prev.selected !== undefined ? prev.selected : normalized.selected,
                 template: normalized.template || prev.template,
                 script: normalized.script || prev.script,
             };

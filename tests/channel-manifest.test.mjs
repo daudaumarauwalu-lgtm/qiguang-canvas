@@ -185,3 +185,79 @@ test("导出配置单时强制自动脱敏：清空全部 API Key 与密钥类�
         cleanup();
     }
 });
+
+test("多分组同名模型去重、按勾选状态过滤画布下拉框，且实际调用仍传上游真实模型名", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "qg-cfg-select-test-"));
+    try {
+        const outFile = path.join(tmpDir, "config-store.cjs");
+        await esbuild.build({
+            entryPoints: [path.resolve("web/src/stores/use-config-store.ts")],
+            outfile: outFile,
+            bundle: true,
+            format: "cjs",
+            platform: "node",
+            alias: {
+                "@": path.resolve("web/src"),
+                "#canvas-database-scope": path.resolve("web/src/lib/canvas-database-scope.ts"),
+                "#platform-api-url": path.resolve("web/src/services/api/platform-api-url.ts"),
+            },
+            define: {
+                __APP_VERSION__: '"v1.0.0"',
+                __APP_RELEASES__: "[]",
+            },
+        });
+        const map = new Map();
+        Object.defineProperty(globalThis, "localStorage", {
+            value: {
+                getItem: (k) => (map.has(String(k)) ? map.get(String(k)) : null),
+                setItem: (k, v) => map.set(String(k), String(v)),
+                removeItem: (k) => map.delete(String(k)),
+                clear: () => map.clear(),
+            },
+            configurable: true,
+            writable: true,
+        });
+        const storeMod = require(outFile);
+        const testConfig = {
+            ...storeMod.defaultConfig,
+            channels: [
+                {
+                    id: "qiguang-official",
+                    name: "栖光中转站",
+                    builtIn: true,
+                    enabled: true,
+                    baseUrl: "https://qiguanghuajing.org",
+                    apiKey: "sk-demo",
+                    apiFormat: "openai",
+                    models: [
+                        { id: "sora-2@official", name: "sora-2", displayName: "Sora 2", capability: "video", group: "官方稳定组", selected: true },
+                        { id: "sora-2@eco", name: "sora-2", displayName: "Sora 2", capability: "video", group: "高性价比组", selected: false },
+                        { id: "kling-v2@fast", name: "kling-v2", displayName: "可灵 Kling 2", capability: "video", group: "极速专线组", selected: true },
+                    ],
+                },
+            ],
+        };
+
+        // 1. 仅勾选的出现在画布下拉列表中
+        const videoOpts = storeMod.selectableModelsByCapability(testConfig, "video");
+        assert.deepEqual(videoOpts, ["qiguang-official::sora-2@official", "qiguang-official::kling-v2@fast"]);
+
+        // 2. 当同时勾选两条同名不同分组渠道时，两条都保留不折叠，且请求真实 API 时都传原始模型名 "sora-2"
+        const bothSelected = {
+            ...testConfig,
+            channels: [
+                {
+                    ...testConfig.channels[0],
+                    models: testConfig.channels[0].models.map((m) => ({ ...m, selected: true })),
+                },
+            ],
+        };
+        const bothOpts = storeMod.selectableModelsByCapability(bothSelected, "video");
+        assert.equal(bothOpts.length, 3);
+        const reqEco = storeMod.resolveModelRequestConfig(bothSelected, "qiguang-official::sora-2@eco");
+        assert.equal(reqEco.model, "sora-2");
+        assert.equal(storeMod.modelOptionLabel(bothSelected, "qiguang-official::sora-2@eco"), "Sora 2 [高性价比组]");
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});

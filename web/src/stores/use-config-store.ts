@@ -5,6 +5,7 @@ import { nanoid } from "nanoid";
 
 import i18n from "@/i18n";
 import { normalizeImageCount } from "@/lib/platform-model-parameters";
+import { createBuiltinQiguangChannel, isLegacyPlaceholderQiguangChannel, QIGUANG_CHANNEL_ID } from "@/lib/qiguang-relay-preset";
 import type {
     ApiCallFormat,
     ChannelConfigManifest,
@@ -109,24 +110,7 @@ function initialDesktopManifest(): ChannelConfigManifest | null {
     return desktopRuntimeInfo()?.initialChannelsConfig || null;
 }
 
-const builtinFallbackChannels: ModelChannel[] = [
-    {
-        id: "qiguang-official",
-        name: "栖光官方渠道（筹备中）",
-        description: "栖光画境预留官方渠道（正在筹备中）。未来渠道上线后，导入新版配置单即可无痛更新。",
-        builtIn: true,
-        enabled: true,
-        baseUrl: OPENAI_BASE_URL,
-        apiKey: "",
-        apiFormat: "openai",
-        timeoutMs: 120000,
-        models: [
-            { name: "gpt-image-1", displayName: "通用生图（待接入）", capability: "image", protocol: "openai" },
-            { name: "sora-2", displayName: "通用视频（待接入）", capability: "video", protocol: "openai" },
-            { name: "gpt-4o-mini", displayName: "通用对话/反推（待接入）", capability: "text", protocol: "openai" },
-        ],
-    },
-];
+const builtinFallbackChannels: ModelChannel[] = [createBuiltinQiguangChannel("")];
 
 export const defaultConfig: AiConfig = {
     channelMode: "local",
@@ -135,14 +119,14 @@ export const defaultConfig: AiConfig = {
     apiFormat: "openai",
     channels: initialDesktopManifest()?.channels || builtinFallbackChannels,
     model: "",
-    imageModel: initialDesktopManifest()?.defaultModels?.imageModel || "qiguang-official::gpt-image-1",
-    videoModel: initialDesktopManifest()?.defaultModels?.videoModel || "qiguang-official::sora-2",
+    imageModel: initialDesktopManifest()?.defaultModels?.imageModel || "qiguang-official::gpt-image-1@official",
+    videoModel: initialDesktopManifest()?.defaultModels?.videoModel || "qiguang-official::sora-2@official",
     imageVariantId: "",
     videoVariantId: "",
     imageAspectRatio: "",
     videoAspectRatio: "",
-    textModel: initialDesktopManifest()?.defaultModels?.textModel || "qiguang-official::gpt-4o-mini",
-    audioModel: initialDesktopManifest()?.defaultModels?.audioModel || "",
+    textModel: initialDesktopManifest()?.defaultModels?.textModel || "qiguang-official::gpt-4o-mini@eco",
+    audioModel: initialDesktopManifest()?.defaultModels?.audioModel || "qiguang-official::minimax-speech-02@official",
     audioVoice: "alloy",
     audioFormat: "mp3",
     audioSpeed: "1",
@@ -214,13 +198,23 @@ export function guessCapability(name: string): ModelCapability {
     return "text";
 }
 
+export function channelModelKey(model: Pick<ChannelModel, "id" | "name">) {
+    return model.id?.trim() || model.name.trim();
+}
+
+export function isModelSelectedForCanvas(model: Pick<ChannelModel, "selected">) {
+    return model.selected !== false;
+}
+
 export function findChannelModel(config: AiConfig, value: string): { channel: ModelChannel; model: ChannelModel } | null {
     const decoded = decodeChannelModel(value);
-    const name = decoded?.model || value;
+    const target = decoded?.model || value;
     const channel = decoded
         ? config.channels.find((item) => item.id === decoded.channelId)
-        : config.channels.find((item) => item.models.some((model) => model.name === name));
-    const model = channel?.models.find((item) => item.name === name);
+        : config.channels.find((item) => item.models.some((model) => channelModelKey(model) === target || model.name === target));
+    const model =
+        channel?.models.find((item) => channelModelKey(item) === target) ||
+        channel?.models.find((item) => item.name === target);
     return channel && model ? { channel, model } : null;
 }
 
@@ -255,10 +249,14 @@ export function resolveModelForCapability(config: AiConfig, currentModel: string
 export function selectableModelsByCapability(config: AiConfig, capability?: ModelCapability) {
     const enabledChannels = config.channels.filter((channel) => channel.enabled !== false);
     if (!capability) {
-        return enabledChannels.flatMap((channel) => channel.models.map((model) => encodeChannelModel(channel.id, model.name)));
+        return enabledChannels.flatMap((channel) =>
+            channel.models.filter(isModelSelectedForCanvas).map((model) => encodeChannelModel(channel.id, channelModelKey(model))),
+        );
     }
     return enabledChannels.flatMap((channel) =>
-        channel.models.filter((model) => model.capability === capability).map((model) => encodeChannelModel(channel.id, model.name)),
+        channel.models
+            .filter((model) => isModelSelectedForCanvas(model) && model.capability === capability)
+            .map((model) => encodeChannelModel(channel.id, channelModelKey(model))),
     );
 }
 
@@ -324,8 +322,8 @@ function persistManifestToDesktopDisk(config: AiConfig, updateSettings: UpdateSe
 function firstAvailableModel(channels: ModelChannel[], capability: ModelCapability): string {
     for (const channel of channels) {
         if (channel.enabled === false) continue;
-        const found = channel.models.find((m) => m.capability === capability);
-        if (found) return encodeChannelModel(channel.id, found.name);
+        const found = channel.models.find((m) => isModelSelectedForCanvas(m) && m.capability === capability);
+        if (found) return encodeChannelModel(channel.id, channelModelKey(found));
     }
     return "";
 }
@@ -334,7 +332,11 @@ function resolveDefaultModelSelection(current: string | undefined, incoming: str
     const available = new Set(
         channels
             .filter((ch) => ch.enabled !== false)
-            .flatMap((ch) => ch.models.filter((m) => m.capability === capability).map((m) => encodeChannelModel(ch.id, m.name))),
+            .flatMap((ch) =>
+                ch.models
+                    .filter((m) => isModelSelectedForCanvas(m) && m.capability === capability)
+                    .map((m) => encodeChannelModel(ch.id, channelModelKey(m))),
+            ),
     );
     if (current && available.has(current)) return current;
     if (incoming && available.has(incoming)) return incoming;
@@ -492,11 +494,19 @@ export function normalizeChannelModels(models: Array<string | ChannelModel> | un
     const result: ChannelModel[] = [];
     for (const item of models || []) {
         const name = (typeof item === "string" ? item : item?.name || "").trim();
-        if (!name || seen.has(name)) continue;
-        seen.add(name);
+        if (!name) continue;
+        const id = typeof item === "string" ? undefined : item.id?.trim() || undefined;
+        const dedupeKey = id || name;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
         const capability = typeof item === "string" ? guessCapability(name) : item.capability || guessCapability(name);
         const script = typeof item === "string" ? undefined : item.script?.trim() || undefined;
         const displayName = typeof item === "string" ? undefined : item.displayName?.trim() || undefined;
+        const group = typeof item === "string" ? undefined : item.group?.trim() || undefined;
+        const groupTag = typeof item === "string" ? undefined : item.groupTag?.trim() || undefined;
+        const modelFamily = typeof item === "string" ? undefined : item.modelFamily?.trim() || undefined;
+        const description = typeof item === "string" ? undefined : item.description?.trim() || undefined;
+        const selected = typeof item === "string" ? undefined : typeof item.selected === "boolean" ? item.selected : undefined;
         const protocol =
             typeof item === "string"
                 ? undefined
@@ -507,11 +517,16 @@ export function normalizeChannelModels(models: Array<string | ChannelModel> | un
                     : undefined;
         const template = typeof item === "string" ? undefined : item.template;
         result.push({
-            ...(typeof item !== "string" && item.id ? { id: item.id } : {}),
+            ...(id ? { id } : {}),
             name,
             ...(displayName ? { displayName } : {}),
             capability,
             ...(protocol ? { protocol } : {}),
+            ...(group ? { group } : {}),
+            ...(groupTag ? { groupTag } : {}),
+            ...(modelFamily ? { modelFamily } : {}),
+            ...(description ? { description } : {}),
+            ...(selected !== undefined ? { selected } : {}),
             ...(template ? { template } : {}),
             ...(script ? { script } : {}),
         });
@@ -559,8 +574,13 @@ export function modelOptionLabel(config: AiConfig, value: string) {
     const decoded = decodeChannelModel(value);
     if (!decoded) return value;
     const channel = config.channels.find((item) => item.id === decoded.channelId);
-    const model = channel?.models.find((item) => item.name === decoded.model);
-    const display = model?.displayName || decoded.model;
+    const model =
+        channel?.models.find((item) => channelModelKey(item) === decoded.model) ||
+        channel?.models.find((item) => item.name === decoded.model);
+    const display = model?.displayName || model?.name || decoded.model;
+    if (model?.group) {
+        return channel?.id === QIGUANG_CHANNEL_ID ? `${display} [${model.group}]` : `${display}（${model.group} · ${channel?.name || ""}）`;
+    }
     return channel ? `${display}（${channel.name}）` : display;
 }
 
@@ -568,7 +588,9 @@ export function modelOptionsFromChannels(channels: ModelChannel[]) {
     return uniqueModelOptions(
         channels
             .filter((channel) => channel.enabled !== false)
-            .flatMap((channel) => channel.models.map((model) => encodeChannelModel(channel.id, model.name))),
+            .flatMap((channel) =>
+                channel.models.filter(isModelSelectedForCanvas).map((model) => encodeChannelModel(channel.id, channelModelKey(model))),
+            ),
     );
 }
 
@@ -578,10 +600,13 @@ export function normalizeModelOptionValue(value: string | undefined, channels: M
     const decoded = decodeChannelModel(model);
     if (decoded) {
         const channel = channels.find((item) => item.id === decoded.channelId);
-        return channel && channel.models.some((item) => item.name === decoded.model) ? model : "";
+        const matched =
+            channel?.models.find((item) => isModelSelectedForCanvas(item) && (channelModelKey(item) === decoded.model || item.name === decoded.model));
+        return channel && matched ? encodeChannelModel(channel.id, channelModelKey(matched)) : "";
     }
-    const channel = channels.find((item) => item.models.some((entry) => entry.name === model)) || channels[0];
-    return channel && channel.models.some((item) => item.name === model) ? encodeChannelModel(channel.id, model) : model;
+    const channel = channels.find((item) => item.models.some((entry) => isModelSelectedForCanvas(entry) && (channelModelKey(entry) === model || entry.name === model))) || channels[0];
+    const matched = channel?.models.find((item) => isModelSelectedForCanvas(item) && (channelModelKey(item) === model || item.name === model));
+    return channel && matched ? encodeChannelModel(channel.id, channelModelKey(matched)) : "";
 }
 
 export function resolveModelChannel(config: AiConfig, value: string) {
@@ -589,7 +614,7 @@ export function resolveModelChannel(config: AiConfig, value: string) {
     const model = decoded?.model || value;
     const matched = decoded
         ? config.channels.find((channel) => channel.id === decoded.channelId)
-        : config.channels.find((channel) => channel.models.some((item) => item.name === model));
+        : config.channels.find((channel) => channel.models.some((item) => channelModelKey(item) === model || item.name === model));
     return (
         matched ||
         config.channels[0] ||
@@ -613,7 +638,7 @@ export function resolveModelRequestConfig(config: AiConfig, value: string) {
     return {
         ...config,
         channelMode: "local" as AiConfig["channelMode"],
-        model: modelOptionName(value || config.model),
+        model: entry?.model.name || modelOptionName(value || config.model),
         baseUrl: channel.baseUrl,
         apiKey: channel.apiKey,
         apiFormat: effectiveFormat,
@@ -652,26 +677,19 @@ export function buildChannelRequestHeaders(channel?: Partial<ModelChannel>): Rec
 
 function normalizeChannels(config: AiConfig) {
     const persistedChannels = Array.isArray(config.channels) ? config.channels : [];
-    const channels = persistedChannels.map((channel, index) =>
-        createModelChannel({
+    const channels = persistedChannels.map((channel, index) => {
+        if (isLegacyPlaceholderQiguangChannel(channel)) {
+            return createBuiltinQiguangChannel(channel.apiKey || "");
+        }
+        return createModelChannel({
             ...channel,
             id: channel.id || (index === 0 ? "default" : `channel-${index + 1}`),
             name: channel.name || (index === 0 ? i18n.t("config.channels.defaultName") : i18n.t("config.channels.indexedName", { index: index + 1 })),
             models: normalizeChannelModels(channel.models),
-        }),
-    );
+        });
+    });
     if (!channels.length) {
-        channels.push(
-            createModelChannel({
-                id: "qiguang-official",
-                name: "栖光官方渠道（筹备中）",
-                builtIn: true,
-                baseUrl: config.baseUrl || defaultConfig.baseUrl,
-                apiKey: config.apiKey || "",
-                apiFormat: config.apiFormat || defaultConfig.apiFormat,
-                models: normalizeChannelModels([config.model, config.imageModel, config.videoModel, config.textModel, config.audioModel].map(modelOptionName)),
-            }),
-        );
+        channels.push(createBuiltinQiguangChannel(config.apiKey || ""));
     }
     return channels;
 }

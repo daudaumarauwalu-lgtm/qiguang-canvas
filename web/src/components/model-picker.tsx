@@ -7,7 +7,7 @@ import { Tooltip } from "antd";
 import i18n from "@/i18n";
 import { appPopupLayer } from "@/lib/app-layers";
 import { cn } from "@/lib/utils";
-import { modelOptionLabel, modelOptionName, selectableModelsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
+import { findChannelModel, modelOptionLabel, modelOptionName, selectableModelsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
 import { usePlatformModelDirectory } from "@/hooks/use-platform-model-directory";
 import { remoteModelPickerState } from "@/services/platform-model-directory";
 import type { PlatformModel } from "@/services/api/platform";
@@ -178,10 +178,32 @@ function emptyModelLabel(config: AiConfig, capability?: ModelCapability) {
 }
 
 function ModelLabel({ config, model, platformModels }: { config: AiConfig; model: string; platformModels: PlatformModel[] }) {
+    if (config.channelMode === "remote") {
+        return (
+            <span className="flex min-w-0 items-center gap-2">
+                <ModelIcon model={model} />
+                <span className="truncate">{remoteLabel(platformModels, config, model)}</span>
+            </span>
+        );
+    }
+    const entry = findChannelModel(config, model);
+    const display = entry?.model.displayName || entry?.model.name || modelOptionLabel(config, model);
+    const groupText = entry?.model.group;
     return (
-        <span className="flex min-w-0 items-center gap-2">
-            <ModelIcon model={model} />
-            <span className="truncate">{remoteLabel(platformModels, config, model)}</span>
+        <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
+            <span className="flex min-w-0 items-center gap-2">
+                <ModelIcon model={entry?.model.name || model} />
+                <span className="truncate">{display}</span>
+            </span>
+            {groupText ? (
+                <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                    {groupText}
+                </span>
+            ) : entry?.channel && !entry.channel.builtIn ? (
+                <span className="shrink-0 truncate max-w-[96px] text-[11px] text-muted-foreground">
+                    {entry.channel.name}
+                </span>
+            ) : null}
         </span>
     );
 }

@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { Alert, App, Button, Collapse, Input, InputNumber, Modal, Select, Space, Switch, Tag, Tooltip } from "antd";
+import { Alert, App, Button, Collapse, Input, InputNumber, Modal, Select, Space, Switch, Tabs, Tag, Tooltip } from "antd";
 import { saveAs } from "file-saver";
 import {
     CheckCircle2,
@@ -24,6 +24,8 @@ import {
     type ModelCapability,
     type ModelChannel,
 } from "@/lib/channel-config-manifest";
+import { QiguangRelayPanel } from "@/components/settings/qiguang-relay-panel";
+import { QIGUANG_CHANNEL_ID } from "@/lib/qiguang-relay-preset";
 import {
     createModelChannel,
     guessCapability,
@@ -144,6 +146,7 @@ export function ModelChannelSettingsPanel() {
 
     const [testingChannelId, setTestingChannelId] = useState<string | null>(null);
     const [testResults, setTestResults] = useState<Record<string, DesktopChannelTestResult>>({});
+    const [activeSection, setActiveSection] = useState<"qiguang" | "custom">("qiguang");
 
     // Channel header editor modal state
     const [headerModalChannelId, setHeaderModalChannelId] = useState<string | null>(null);
@@ -395,13 +398,18 @@ export function ModelChannelSettingsPanel() {
         );
     };
 
-    return (
+    const customChannels = useMemo(
+        () => config.channels.filter((ch) => ch.id !== QIGUANG_CHANNEL_ID),
+        [config.channels],
+    );
+
+    const customChannelsSection = (
         <div className="space-y-4">
             <Alert
                 type="info"
                 showIcon
                 message="软件与模型配置单已完全分离"
-                description="以后有新中转站或新模型，直接点「导入配置单」即可升级；导入时会自动保留你原有的 API Key 和私人渠道；「导出配置单」会自动清空所有密钥，放心分享不怕泄密。"
+                description="这里可以管理你自己的其他第三方中转站与 JSON 配置单；导入时会自动保留你原有的 API Key 和私人渠道，导出时自动清空所有密钥。"
             />
 
             <div className="flex flex-wrap items-center gap-2">
@@ -466,7 +474,7 @@ export function ModelChannelSettingsPanel() {
             </div>
 
             <div className="space-y-3">
-                {config.channels.map((channel) => {
+                {customChannels.map((channel) => {
                     const testState = testResults[channel.id];
                     return (
                         <div key={channel.id} className="rounded-xl border border-current/15 p-4 space-y-3">
@@ -478,7 +486,7 @@ export function ModelChannelSettingsPanel() {
                                         onChange={(checked) => updateChannel(channel.id, { enabled: checked })}
                                     />
                                     <span className="text-sm font-semibold">{channel.name}</span>
-                                    {channel.builtIn && <Tag color="gold">内置预留渠道</Tag>}
+                                    {channel.builtIn && <Tag color="gold">内置渠道</Tag>}
                                     <Tag>{channel.apiFormat === "gemini" ? "Gemini" : channel.apiFormat === "custom" ? "自定义" : "OpenAI兼容"}</Tag>
                                     {channel.apiKey?.trim() ? <Tag color="green">已填密钥</Tag> : <Tag color="orange">待填 API Key</Tag>}
                                 </div>
@@ -664,6 +672,27 @@ export function ModelChannelSettingsPanel() {
                         if (fileInputRef.current) fileInputRef.current.value = "";
                     });
                 }}
+            />
+        </div>
+    );
+
+    return (
+        <div className="space-y-3">
+            <Tabs
+                activeKey={activeSection}
+                onChange={(key) => setActiveSection(key as "qiguang" | "custom")}
+                items={[
+                    {
+                        key: "qiguang",
+                        label: "栖光中转站（内置）",
+                        children: <QiguangRelayPanel />,
+                    },
+                    {
+                        key: "custom",
+                        label: `其他中转站与配置单 (${customChannels.length})`,
+                        children: customChannelsSection,
+                    },
+                ]}
             />
 
             <Modal
