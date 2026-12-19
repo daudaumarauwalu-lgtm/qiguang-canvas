@@ -53,9 +53,9 @@ module.exports = {
         artifactName: "${productName}-${version}-win-${arch}.${ext}",
     },
     nsis: {
-        oneClick: false,
+        oneClick: true,
         perMachine: false,
-        allowToChangeInstallationDirectory: true,
+        runAfterFinish: true,
         createDesktopShortcut: true,
         createStartMenuShortcut: true,
         shortcutName: "栖光画境",
