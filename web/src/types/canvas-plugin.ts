@@ -61,6 +61,8 @@ export type CanvasNodeContext = {
     applyOps: (ops: CanvasAgentOp[]) => void;
     // Persists an image Blob through the host media pipeline and places a real image node on the canvas.
     addImageNode: (input: Blob, options?: CanvasPluginAddImageOptions) => Promise<CanvasPluginAddedImage>;
+    // Persists an image Blob to disk/local media storage without embedding huge base64 strings into canvas JSON.
+    storeImage?: (input: Blob) => Promise<{ storageKey?: string; url?: string; width?: number; height?: number; bytes?: number; mimeType?: string }>;
     // Inter-node and inter-plugin communication.
     emit: (event: string, payload?: unknown) => void;
     on: (event: string, handler: (payload: unknown) => void) => () => void;
@@ -91,6 +93,7 @@ export type CanvasPluginHost = {
     updateMetadata: (nodeId: string, patch: CanvasNodeMetadata) => void;
     applyOps: (ops: CanvasAgentOp[]) => void;
     addImageNode: (sourceNodeId: string, input: Blob, options?: CanvasPluginAddImageOptions) => Promise<CanvasPluginAddedImage>;
+    storeImage?: (input: Blob) => Promise<{ storageKey?: string; url?: string; width?: number; height?: number; bytes?: number; mimeType?: string }>;
     // AI generation using the current canvas model and credential configuration.
     ai: CanvasPluginAi;
     // Opens or closes the custom panel below a specified node.

@@ -1,4 +1,3 @@
-import type { CanvasRecoveryRequest } from "@/services/canvas-evidence-recovery";
 import { create } from "zustand";
 import i18n from "@/i18n";
 
@@ -39,7 +38,6 @@ export type AgentCanvasContext = {
     signal: AbortSignal;
     snapshot: CanvasAgentSnapshot;
     applyOps: (ops?: CanvasAgentOp[]) => CanvasAgentSnapshot;
-    recoverEvidence?: (request: CanvasRecoveryRequest) => Promise<unknown>;
 };
 export type AgentThreadSummary = { id: string; preview: string; name?: string | null; cwd?: string; status?: string; source?: unknown; createdAt?: number; updatedAt?: number };
 export type AgentTokenUsage = { input: number; cached: number; output: number };

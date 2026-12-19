@@ -20,7 +20,7 @@ export function usePromptLibraryOrder(accountId: string, items: PromptLibraryIte
     const dirty = Boolean(draft && draft.expectedIds.some((id, index) => id !== draft.orderedIds[index]));
     const members = new Set(confirmed);
     const stale = Boolean(draft && (draft.expectedIds.length !== confirmed.length || draft.expectedIds.some(id => !members.has(id))));
-    const valid = () => alive.current && useUserStore.getState().user?.id === accountId && useUserStore.getState().sessionStatus === "authenticated";
+    const valid = () => alive.current && (accountId === "local" || (useUserStore.getState().user?.id === accountId && useUserStore.getState().sessionStatus === "authenticated"));
     useEffect(() => {
         alive.current = true;
         const unsubscribe = useUserStore.subscribe(() => { if (!valid()) operation.current?.abort(); });

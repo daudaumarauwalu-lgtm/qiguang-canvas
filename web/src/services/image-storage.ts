@@ -7,10 +7,22 @@ import { nanoid } from "nanoid";
 import i18n from "@/i18n";
 import { withLocalProxy } from "@/stores/use-config-store";
 import { inspectMediaBlob, isMediaValidationError, mediaBlobFingerprint } from "./media-file-validation";
-import { readFileAsDataUrl } from "@/lib/image-utils";
+import { dataUrlToFile, readFileAsDataUrl } from "@/lib/image-utils";
 import { invalidateMediaPreview, primeMediaPreview } from "./media-preview-cache";
 import { canvasCloudMediaContentPathForStorageKey } from "./canvas-cloud-media-identity";
 import { isCanvasLocalImageKey, localImageDependencies, type LocalImageResult } from "@/lib/canvas/canvas-local-image-result";
+import { downloadMediaBlobSegmented, SegmentedDownloadHttpError, SegmentedDownloadTimeoutError } from "./segmented-media-download";
+import {
+    deleteDesktopMediaFiles,
+    findDesktopMediaByHash,
+    getDesktopMediaProtocolUrl,
+    hasDesktopMediaBlob,
+    isDesktopMediaAvailable,
+    listDesktopMediaKeys,
+    migrateSingleLegacyBlobInBackground,
+    readDesktopMediaBlob,
+    writeDesktopMediaBlob,
+} from "./desktop-media-storage";
 
 export type UploadedImage = {
     url?: string;
@@ -20,13 +32,29 @@ export type UploadedImage = {
     bytes: number;
     mimeType: string;
 };
-export type StoredImage = { storageKey: string; width?: number; height?: number; bytes: number; mimeType: string };
+export type StoredImage = { storageKey: string; width?: number; height?: number; bytes: number; mimeType: string; deduplicated?: boolean };
 export type ImageWriteOptions = { storageKey?: string; signal?: AbortSignal; expectedFingerprint?: string };
 
 const store = localforage.createInstance({ name: canvasDatabaseName(), storeName: "image_files" });
+export const legacyImageFilesStore = store;
 const imageLogStore = localforage.createInstance({ name: canvasDatabaseName(), storeName: "image_generation_logs" });
 const videoLogStore = localforage.createInstance({ name: canvasDatabaseName(), storeName: "video_generation_logs" });
 const objectUrls = new Map<string, string>();
+const MAX_CACHED_OBJECT_URLS = 200;
+
+function cacheObjectUrl(storageKey: string, url: string) {
+    const existing = objectUrls.get(storageKey);
+    if (existing && existing !== url) {
+        URL.revokeObjectURL(url);
+        return existing;
+    }
+    if (!existing && objectUrls.size >= MAX_CACHED_OBJECT_URLS) {
+        const oldestKey = objectUrls.keys().next().value;
+        if (oldestKey !== undefined) revokeCachedUrl(oldestKey);
+    }
+    objectUrls.set(storageKey, url);
+    return url;
+}
 const IMAGE_DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 export const IMAGE_REMOTE_LOAD_TIMEOUT_MS = 10 * 60_000;
 const IMAGE_DECODE_TIMEOUT_MS = 10_000;
@@ -56,7 +84,8 @@ async function storeImage(blob: Blob, options?: ImageReadOptions): Promise<Uploa
     let decoded: { width: number; height: number } | null = null;
     try {
         // Internal canvas exports already know their dimensions; external files still decode.
-        decoded = options?.generatedDimensions || await readImageBlobMeta(blob, options);
+        const typedBlob = blob.type || !stored.mimeType ? blob : blob.slice(0, blob.size, stored.mimeType);
+        decoded = options?.generatedDimensions || await readImageBlobMeta(typedBlob, options);
     } catch {
         // The original is already durable; metadata cancellation or decode setup failure is a display concern.
     }
@@ -76,16 +105,30 @@ export async function storeImageBlob(blob: Blob, options: ImageWriteOptions = {}
     throwIfAborted(options.signal);
     const inspected = await inspectMediaBlob(blob, "image", { signal: options.signal });
     throwIfAborted(options.signal);
-    let storageKey = `image:${nanoid()}`;
+    const fingerprint = await mediaBlobFingerprint(blob);
+    throwIfAborted(options.signal);
+    let storageKey = `image:sha256:${fingerprint}`;
     if (options.storageKey) {
-        const fingerprint = await mediaBlobFingerprint(blob);
-        const addressed = /^image:cloud:([a-f0-9]{64})$/u.exec(options.storageKey)?.[1];
+        storageKey = `image:${nanoid()}`;
+        const addressed = /^image:(?:cloud|sha256):([a-f0-9]{64})$/u.exec(options.storageKey)?.[1];
         if (options.expectedFingerprint && fingerprint !== options.expectedFingerprint) throw Object.assign(new Error("恢复的图片与原件不一致"), { code: "MEDIA_UNREADABLE" });
         const existing = !addressed && !options.expectedFingerprint ? await getImageBlob(options.storageKey) : null;
         // Explicit keys are references held by undo, copies and other canvases.
         // A changed or unproven file must never overwrite those references.
         if (addressed === fingerprint || options.expectedFingerprint === fingerprint
             || (existing && await mediaBlobFingerprint(existing) === fingerprint)) storageKey = options.storageKey;
+    } else if (isDesktopMediaAvailable()) {
+        const matched = await findDesktopMediaByHash({ sha256: fingerprint, prefix: "image", bytes: blob.size });
+        throwIfAborted(options.signal);
+        if (matched) {
+            return {
+                storageKey: matched.storageKey,
+                bytes: blob.size,
+                mimeType: matched.mimeType || inspected.mimeType,
+                deduplicated: true,
+                ...(inspected.width && inspected.height ? { width: inspected.width, height: inspected.height } : {}),
+            };
+        }
     }
     throwIfAborted(options.signal);
     if (isCanvasLocalImageKey(storageKey)) {
@@ -93,27 +136,65 @@ export async function storeImageBlob(blob: Blob, options: ImageWriteOptions = {}
         if (record && !(record instanceof Blob)) {
             const original = await getImageBlob(storageKey);
             throwIfAborted(options.signal);
-            if (original && await mediaBlobFingerprint(original) === await mediaBlobFingerprint(blob)) {
+            if (original && await mediaBlobFingerprint(original) === fingerprint) {
                 // A verified restore must keep the bounded preview and its
                 // history/ownership record instead of replacing it with a Blob.
-                return { storageKey, bytes: blob.size, mimeType: inspected.mimeType, width: inspected.width, height: inspected.height };
+                return { storageKey, bytes: blob.size, mimeType: inspected.mimeType, width: inspected.width, height: inspected.height, deduplicated: true };
             }
-            storageKey = `image:${nanoid()}`;
+            storageKey = `image:sha256:${fingerprint}`;
         }
     }
-    try { await store.setItem(storageKey, blob); }
-    catch (error) { throw mediaLocalStorageError(error, { storageKey, bytes: blob.size, mimeType: inspected.mimeType }); }
+    if (!options.storageKey && !isCanvasLocalImageKey(storageKey)) {
+        const alreadyStored = isDesktopMediaAvailable()
+            ? await hasDesktopMediaBlob(storageKey)
+            : Boolean(await store.getItem(storageKey));
+        throwIfAborted(options.signal);
+        if (alreadyStored) {
+            return {
+                storageKey,
+                bytes: blob.size,
+                mimeType: inspected.mimeType,
+                deduplicated: true,
+                ...(inspected.width && inspected.height ? { width: inspected.width, height: inspected.height } : {}),
+            };
+        }
+    }
+    if (isDesktopMediaAvailable()) {
+        try {
+            await writeDesktopMediaBlob(storageKey, blob, inspected.mimeType);
+        } catch (error) {
+            throw mediaLocalStorageError(error, { storageKey, bytes: blob.size, mimeType: inspected.mimeType });
+        }
+    } else {
+        try { await store.setItem(storageKey, blob); }
+        catch (error) { throw mediaLocalStorageError(error, { storageKey, bytes: blob.size, mimeType: inspected.mimeType }); }
+    }
     revokeCachedUrl(storageKey);
     invalidateMediaPreview(storageKey);
     return {
         storageKey,
         bytes: blob.size,
         mimeType: inspected.mimeType,
+        deduplicated: false,
         ...(inspected.width && inspected.height ? { width: inspected.width, height: inspected.height } : {}),
     };
 }
 
 async function fetchImageBlob(url: string, options?: ImageReadOptions) {
+    if (/^https?:\/\//i.test(url)) {
+        try {
+            return await downloadMediaBlobSegmented(withLocalProxy(url), {
+                signal: options?.signal,
+                chunkTimeoutMs: Math.min(IMAGE_DOWNLOAD_TIMEOUT_MS, 60_000),
+                fallbackStreamTimeoutMs: IMAGE_DOWNLOAD_TIMEOUT_MS,
+            });
+        } catch (error) {
+            if (options?.signal?.aborted) throw abortReason(options.signal);
+            if (error instanceof SegmentedDownloadTimeoutError) throw namedError(IMAGE_TIMEOUT_ERROR);
+            if (error instanceof SegmentedDownloadHttpError) throw namedError(IMAGE_RESPONSE_ERROR);
+            throw error;
+        }
+    }
     const controller = new AbortController();
     let timedOut = false;
     const abort = () => controller.abort();
@@ -202,17 +283,25 @@ export async function resolveImageUrl(storageKey?: string, fallback = "") {
     if (!storageKey) return fallback;
     const pageUrl = getCanvasPageMediaUrl(storageKey);
     if (pageUrl) return pageUrl;
+    if (isDesktopMediaAvailable()) {
+        const protocolUrl = await getDesktopMediaProtocolUrl(storageKey);
+        if (protocolUrl) return protocolUrl;
+    }
     const cached = objectUrls.get(storageKey);
     if (cached) return cached;
     const blob = await getImageBlob(storageKey);
     if (!blob) return fallback || canvasCloudMediaContentPathForStorageKey(storageKey) || "";
-    const url = URL.createObjectURL(blob);
-    objectUrls.set(storageKey, url);
-    return url;
+    const raced = objectUrls.get(storageKey);
+    if (raced) return raced;
+    return cacheObjectUrl(storageKey, URL.createObjectURL(blob));
 }
 
 export async function acquireImageDisplayUrl(storageKey?: string, fallback = "") {
     if (!storageKey) return { url: fallback, release: () => undefined };
+    if (isDesktopMediaAvailable()) {
+        const protocolUrl = await getDesktopMediaProtocolUrl(storageKey);
+        if (protocolUrl) return { url: protocolUrl, release: () => undefined };
+    }
     const blob = await getImageBlob(storageKey);
     if (!blob) return { url: fallback || canvasCloudMediaContentPathForStorageKey(storageKey) || "", release: () => undefined };
     const url = URL.createObjectURL(blob);
@@ -230,8 +319,17 @@ export async function acquireImageDisplayUrl(storageKey?: string, fallback = "")
 export async function getImageBlob(storageKey: string) {
     const page = getCanvasPageMedia(storageKey);
     if (page) return page;
-    if (!isCanvasLocalImageKey(storageKey)) return store.getItem<Blob>(storageKey);
-    return materializeLocalImage(storageKey);
+    if (isDesktopMediaAvailable()) {
+        const diskBlob = await readDesktopMediaBlob(storageKey);
+        if (diskBlob) return diskBlob;
+    }
+    const legacy = isCanvasLocalImageKey(storageKey)
+        ? await materializeLocalImage(storageKey)
+        : await store.getItem<Blob>(storageKey);
+    if (legacy && isDesktopMediaAvailable()) {
+        void migrateSingleLegacyBlobInBackground(storageKey, legacy);
+    }
+    return legacy;
 }
 
 /** One stable key owns a recoverable local edit and eventually its original. */
@@ -270,31 +368,46 @@ function materializeLocalImage(storageKey: string): Promise<Blob | null> {
         let stage = "original";
         try {
             assertOwner();
-            if (!value.original) {
-                if (!value.recipe) throw new Error("编辑内容不完整，请保留当前画布并重试");
-                const { materializeCanvasLocalImage } = await import("./canvas-local-image-render");
-                const original = await materializeCanvasLocalImage(value.recipe, value.scope);
-                stage = "validate";
-                const inspected = await inspectMediaBlob(original, "image");
-                stage = "local_write";
-                assertOwner();
-                value = { ...value, original, recipe: undefined, width: inspected.width, height: inspected.height };
-                // Explicit deletion during export must not recreate a removed file.
-                if (!await store.getItem(storageKey)) return original;
-                await store.setItem(storageKey, value);
-            }
-            if (!value.historySaved) {
-                stage = "history";
-                const { recordDurableOutput } = await import("./generation-history-producers");
-                assertOwner();
-                const record = await recordDurableOutput({ ...value.history, storageKey, width: value.width, height: value.height, bytes: value.original!.size, mimeType: value.original!.type });
-                if (!record) throw new Error("结果记录尚未保存，图片与编辑内容已保留，请重试保存");
-                value = { ...value, historySaved: true };
-                if (await store.getItem(storageKey)) await store.setItem(storageKey, value);
-            }
-            const { publishCanvasLocalImageFailure } = await import("./canvas-upload-status");
-            publishCanvasLocalImageFailure(value.scope, storageKey, false);
-            return value.original!;
+                let originalBlob = value.original;
+                if (!originalBlob) {
+                    if (!value.recipe) throw new Error("编辑内容不完整，请保留当前画布并重试");
+                    const { materializeCanvasLocalImage } = await import("./canvas-local-image-render");
+                    originalBlob = await materializeCanvasLocalImage(value.recipe, value.scope);
+                    stage = "validate";
+                    const inspected = await inspectMediaBlob(originalBlob, "image");
+                    stage = "local_write";
+                    assertOwner();
+                    const persistedToDisk = isDesktopMediaAvailable();
+                    if (persistedToDisk) {
+                        await writeDesktopMediaBlob(storageKey, originalBlob, inspected.mimeType);
+                    }
+                    // On desktop, avoid duplicating the full-resolution original Blob inside IndexedDB
+                    // once it has been durably written to data/media/.
+                    value = {
+                        ...value,
+                        ...(persistedToDisk ? { original: undefined } : { original: originalBlob }),
+                        recipe: undefined,
+                        width: inspected.width,
+                        height: inspected.height,
+                    };
+                    // Explicit deletion during export must not recreate a removed file.
+                    if (!await store.getItem(storageKey)) return originalBlob;
+                    await store.setItem(storageKey, value);
+                } else if (isDesktopMediaAvailable()) {
+                    await writeDesktopMediaBlob(storageKey, originalBlob, originalBlob.type).catch(() => undefined);
+                }
+                if (!value.historySaved) {
+                    stage = "history";
+                    const { recordDurableOutput } = await import("./generation-history-producers");
+                    assertOwner();
+                    const record = await recordDurableOutput({ ...value.history, storageKey, width: value.width, height: value.height, bytes: originalBlob.size, mimeType: originalBlob.type });
+                    if (!record) throw new Error("结果记录尚未保存，图片与编辑内容已保留，请重试保存");
+                    value = { ...value, historySaved: true };
+                    if (await store.getItem(storageKey)) await store.setItem(storageKey, value);
+                }
+                const { publishCanvasLocalImageFailure } = await import("./canvas-upload-status");
+                publishCanvasLocalImageFailure(value.scope, storageKey, false);
+                return originalBlob;
         } catch (error) {
             const { publishCanvasLocalImageFailure } = await import("./canvas-upload-status");
             publishCanvasLocalImageFailure(value.scope, storageKey, true);
@@ -314,6 +427,21 @@ export async function setImageBlob(storageKey: string, blob: Blob) {
 }
 
 export async function readImageBlobMeta(blob: Blob, options?: ImageReadOptions) {
+    if (options?.signal?.aborted) throw abortReason(options.signal);
+    if (typeof createImageBitmap === "function" && blob.type !== "image/svg+xml") {
+        try {
+            const bitmap = await createImageBitmap(blob);
+            try {
+                if (bitmap.width > 0 && bitmap.height > 0) {
+                    return { width: bitmap.width, height: bitmap.height };
+                }
+            } finally {
+                bitmap.close();
+            }
+        } catch {
+            if (options?.signal?.aborted) throw abortReason(options.signal);
+        }
+    }
     const url = URL.createObjectURL(blob);
     try {
         return await readImageUrlMeta(url, options);
@@ -335,6 +463,27 @@ export async function imageToDataUrl(image: { url?: string; dataUrl?: string; st
     return readFileAsDataUrl(await fetchImageBlob(url, options), options);
 }
 
+/** Read a ReferenceImage directly as a File without unnecessary Blob -> Base64 -> Uint8Array round-trips. */
+export async function imageToFile(image: { storageKey?: string; dataUrl?: string; url?: string; name?: string; type?: string }, options?: { signal?: AbortSignal }): Promise<File> {
+    throwIfAborted(options?.signal);
+    if (image.storageKey) {
+        const blob = await getImageBlob(image.storageKey);
+        throwIfAborted(options?.signal);
+        if (blob) {
+            const mimeType = blob.type || image.type || "image/png";
+            return new File([blob], image.name || "reference.png", { type: mimeType });
+        }
+    }
+    const url = image.dataUrl || image.url || canvasCloudMediaContentPathForStorageKey(image.storageKey) || "";
+    if (!url) throw new Error(i18n.t("common.imageReadFailed"));
+    if (url.startsWith("data:")) {
+        return dataUrlToFile({ id: image.storageKey || "ref", name: image.name || "reference.png", type: image.type || "image/png", dataUrl: url });
+    }
+    const blob = await fetchImageBlob(url, options);
+    throwIfAborted(options?.signal);
+    return new File([blob], image.name || "reference.png", { type: blob.type || image.type || "image/png" });
+}
+
 export async function deleteStoredImages(keys: Iterable<string>) {
     const requested = new Set(keys), pending = new Map<string, LocalImageResult>();
     await store.iterate<Blob | LocalImageResult, void>((value, key) => { if (!(value instanceof Blob) && value?.type === "canvas-local-image" && value.version === 1 && !value.original) pending.set(key, value); });
@@ -352,6 +501,9 @@ export async function deleteStoredImages(keys: Iterable<string>) {
             invalidateMediaPreview(key);
         }),
     );
+    if (isDesktopMediaAvailable() && requested.size > 0) {
+        await deleteDesktopMediaFiles(requested);
+    }
 }
 
 export async function cleanupUnusedImages(usedData: unknown) {
@@ -364,16 +516,26 @@ export async function cleanupUnusedImages(usedData: unknown) {
             collectImageStorageKeys(value, usedKeys);
         }),
     ]);
-    const unused: string[] = [];
+    const unusedSet = new Set<string>();
     await store.iterate((_value, key) => {
-        if (!usedKeys.has(key)) unused.push(key);
+        if (!usedKeys.has(key)) unusedSet.add(key);
     });
-    await deleteStoredImages(unused);
+    if (isDesktopMediaAvailable()) {
+        for (const key of await listDesktopMediaKeys()) {
+            if (key.startsWith("image:") && !usedKeys.has(key)) unusedSet.add(key);
+        }
+    }
+    await deleteStoredImages(unusedSet);
 }
 
 export function collectImageStorageKeys(value: unknown, keys = new Set<string>()) {
     if (!value || typeof value !== "object") return keys;
     if ("storageKey" in value && typeof value.storageKey === "string" && value.storageKey.startsWith("image:")) keys.add(value.storageKey);
+    if ("references" in value && Array.isArray(value.references)) {
+        value.references.forEach((item) => {
+            if (typeof item === "string" && item.startsWith("image:")) keys.add(item);
+        });
+    }
     Object.values(value).forEach((item) => (Array.isArray(item) ? item.forEach((child) => collectImageStorageKeys(child, keys)) : collectImageStorageKeys(item, keys)));
     return keys;
 }

@@ -51,6 +51,73 @@ export const videoRatioOptions = [
 
 export const VIDEO_SECONDS_MIN = 4;
 export const VIDEO_SECONDS_MAX = 30;
+export const IMAGE_SIZE_STEP = 16;
+export const IMAGE_MIN_PIXELS = 655360;
+export const IMAGE_MAX_PIXELS = 8294400;
+export const IMAGE_MAX_EDGE = 3840;
+
+export function videoSecondsRangeForModel(modelName?: string): { min: number; max: number } {
+    const raw = String(modelName || "").trim().toLowerCase();
+    if (raw.includes("happywan") || raw.includes("kling-4.5")) return { min: 4, max: 45 };
+    if (raw.includes("seedance2.0")) return { min: 4, max: 15 };
+    return { min: VIDEO_SECONDS_MIN, max: VIDEO_SECONDS_MAX };
+}
+
+export function normalizeValidImageDimensions(
+    width: number,
+    height: number,
+    options?: { step?: number; minPixels?: number; maxPixels?: number; maxEdge?: number; maxRatio?: number },
+): { width: number; height: number } | null {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
+    const maxRatio = options?.maxRatio ?? 3;
+    if (Math.max(width, height) / Math.min(width, height) > maxRatio) return null;
+
+    const step = Math.max(1, Math.floor(options?.step ?? IMAGE_SIZE_STEP));
+    const maxEdge = options?.maxEdge ?? IMAGE_MAX_EDGE;
+    const minPixels = options?.minPixels ?? IMAGE_MIN_PIXELS;
+    const maxPixels = options?.maxPixels ?? IMAGE_MAX_PIXELS;
+    const targetRatio = width / height;
+
+    let w = width;
+    let h = height;
+    if (maxEdge > 0 && Math.max(w, h) > maxEdge) {
+        const edgeScale = maxEdge / Math.max(w, h);
+        w *= edgeScale;
+        h *= edgeScale;
+    }
+
+    w = alignNearest(w, step);
+    h = alignNearest(h, step);
+    if (maxEdge > 0) {
+        while (w > maxEdge) w = Math.max(step, w - step);
+        while (h > maxEdge) h = Math.max(step, h - step);
+    }
+
+    if (maxPixels > 0 && w * h > maxPixels) {
+        const shrink = Math.sqrt(maxPixels / (w * h));
+        w = alignFloor(w * shrink, step);
+        h = alignFloor(h * shrink, step);
+        while (w * h > maxPixels && (w > step || h > step)) {
+            if (w / h > targetRatio && w > step) w -= step;
+            else if (h > step) h -= step;
+            else w = Math.max(step, w - step);
+        }
+    }
+
+    if (minPixels > 0 && w * h < minPixels) {
+        const grow = Math.sqrt(minPixels / (w * h));
+        w = alignMeasure(w * grow, step);
+        h = alignMeasure(h * grow, step);
+        while (w * h < minPixels) {
+            if (w / h < targetRatio && (!maxEdge || w + step <= maxEdge)) w += step;
+            else if (!maxEdge || h + step <= maxEdge) h += step;
+            else if (w + step <= maxEdge) w += step;
+            else break;
+        }
+    }
+
+    return { width: w, height: h };
+}
 
 export function normalizeMediaScale(value: string | undefined) {
     const scale = String(value || "").trim().toLowerCase();
@@ -63,12 +130,14 @@ export function normalizeMediaScale(value: string | undefined) {
 
 export function inferMediaScale(size: string, storedScale?: string) {
     if (storedScale) return normalizeMediaScale(storedScale);
-    if (!size || size === "auto") return "auto";
-    if (parseAspectRatio(size)) return "auto";
-    const pixels = parsePixelSize(size);
+    const trimmed = String(size || "").trim();
+    if (/^[124]k$/i.test(trimmed)) return normalizeMediaScale(trimmed);
+    if (!trimmed || trimmed === "auto") return "auto";
+    if (parseAspectRatio(trimmed)) return "auto";
+    const pixels = parsePixelSize(trimmed);
     if (!pixels) return "auto";
     const longSide = Math.max(pixels.width, pixels.height);
-    if (longSide >= 3072) return "4k";
+    if (longSide >= 2800) return "4k";
     if (longSide >= 1536) return "2k";
     return "1k";
 }
@@ -89,7 +158,11 @@ export function inferMediaRatio(size: string, fallback = "1:1") {
         }, fallback);
 }
 
-export function computeMediaSize(scale: string, ratio: string, options?: { step?: number; minPixels?: number }) {
+export function computeMediaSize(
+    scale: string,
+    ratio: string,
+    options?: { step?: number; minPixels?: number; maxPixels?: number; maxEdge?: number },
+) {
     if (ratio === "auto" || !ratio) return "auto";
     const parsed = parseAspectRatio(ratio);
     if (!parsed) return "auto";
@@ -97,17 +170,16 @@ export function computeMediaSize(scale: string, ratio: string, options?: { step?
     if (normalizedScale === "auto") return ratio;
     const longSide = SCALE_LONG_SIDE[normalizedScale] || SCALE_LONG_SIDE["1k"];
     const landscape = parsed.width >= parsed.height;
-    const step = options?.step || 1;
-    let width = landscape ? longSide : (longSide * parsed.width) / parsed.height;
-    let height = landscape ? (longSide * parsed.height) / parsed.width : longSide;
-    width = alignMeasure(width, step);
-    height = alignMeasure(height, step);
-    if (options?.minPixels && width * height < options.minPixels) {
-        const grow = Math.sqrt(options.minPixels / (width * height));
-        width = alignMeasure(width * grow, step);
-        height = alignMeasure(height * grow, step);
-    }
-    return `${width}x${height}`;
+    const rawWidth = landscape ? longSide : (longSide * parsed.width) / parsed.height;
+    const rawHeight = landscape ? (longSide * parsed.height) / parsed.width : longSide;
+    const normalized = normalizeValidImageDimensions(rawWidth, rawHeight, {
+        step: options?.step ?? IMAGE_SIZE_STEP,
+        minPixels: options?.minPixels ?? IMAGE_MIN_PIXELS,
+        maxPixels: options?.maxPixels ?? IMAGE_MAX_PIXELS,
+        maxEdge: options?.maxEdge ?? IMAGE_MAX_EDGE,
+    });
+    if (!normalized) return "auto";
+    return `${normalized.width}x${normalized.height}`;
 }
 
 export function readMediaDimensions(size: string, scale: string, ratio: string, options?: { step?: number; minPixels?: number }) {
@@ -117,15 +189,16 @@ export function readMediaDimensions(size: string, scale: string, ratio: string, 
     return parsePixelSize(computed) || { width: 0, height: 0 };
 }
 
-export function clampVideoSeconds(value: string) {
+export function clampVideoSeconds(value: string, maxSeconds = VIDEO_SECONDS_MAX) {
     const seconds = Math.floor(Number(value) || 6);
-    return String(Math.max(VIDEO_SECONDS_MIN, Math.min(VIDEO_SECONDS_MAX, seconds)));
+    return String(Math.max(VIDEO_SECONDS_MIN, Math.min(maxSeconds, seconds)));
 }
 
 export function parseVideoResolution(value: string | undefined) {
     const raw = String(value || "").trim().toLowerCase();
     if (raw === "low") return "480";
     if (raw === "auto" || raw === "high" || raw === "medium") return "720";
+    if (raw === "4k" || raw === "2160" || raw === "2160p") return "2160";
     const number = raw.replace(/p$/i, "");
     return /^\d+$/.test(number) && Number(number) > 0 ? number : "720";
 }
@@ -167,6 +240,16 @@ export function readVideoDimensions(size: string, resolution: string, ratio: str
 function alignMeasure(value: number, step: number) {
     if (step <= 1) return Math.max(1, Math.round(value));
     return Math.max(step, Math.ceil(value / step) * step);
+}
+
+function alignNearest(value: number, step: number) {
+    if (step <= 1) return Math.max(1, Math.round(value));
+    return Math.max(step, Math.round(value / step) * step);
+}
+
+function alignFloor(value: number, step: number) {
+    if (step <= 1) return Math.max(1, Math.floor(value));
+    return Math.max(step, Math.floor(value / step) * step);
 }
 
 function evenRound(value: number) {

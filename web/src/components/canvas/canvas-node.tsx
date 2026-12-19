@@ -1,6 +1,5 @@
 import { CanvasGifImage } from './canvas-gif-image';
 import { CanvasUploadStatus } from "./canvas-upload-status";
-import { canvasBillingLabel } from "@/lib/canvas/canvas-node-billing";
 import { nextCanvasEditStamp } from "@/services/canvas-edit-clock";
 import type { CanvasEditStamp } from "@/lib/canvas/canvas-edit-order";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -44,7 +43,6 @@ import {
 import { CanvasNodeType, type CanvasGenerationCard, type CanvasNodeData, type CanvasNodeImage, type CanvasNodeText, type Position } from "@/types/canvas";
 import type { CanvasNodeContext, CanvasPluginHost } from "@/types/canvas-plugin";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
-import { CanvasVideoEditStatus } from "./canvas-video-edit-status";
 import { useTranslation } from "react-i18next";
 import { isSubmissionUnknownRefundNotice } from "@/services/api/platform-generation-request";
 import { resolveCanvasGroupStyle } from "@/lib/canvas/canvas-group-style";
@@ -111,6 +109,7 @@ export type CanvasNodeProps = {
     onSetBatchPrimary?: (nodeId: string, itemId: string) => void;
     onRetryBatchImage?: (node: CanvasNodeData, imageId: string) => void;
     onDeleteBatchImage?: (nodeId: string, imageId: string) => void;
+    onDeleteGenerationCard?: (nodeId: string, cardId: string) => void;
     onRetry?: (node: CanvasNodeData) => void;
     onViewImage?: (node: CanvasNodeData, imageId?: string) => void;
     onEditScenePlan?: (node: CanvasNodeData) => void;
@@ -206,6 +205,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     onSetBatchPrimary,
     onRetryBatchImage,
     onDeleteBatchImage,
+    onDeleteGenerationCard,
     onRetry,
     onViewImage,
     onEditScenePlan,
@@ -262,7 +262,6 @@ export const CanvasNode = React.memo(function CanvasNode({
     const resolutionWidth = data.metadata?.naturalWidth || (readMediaSize?.identity === mediaIdentity ? readMediaSize.width : 0);
     const resolutionHeight = data.metadata?.naturalHeight || (readMediaSize?.identity === mediaIdentity ? readMediaSize.height : 0);
     const resolution = showMediaResolution && (data.type === CanvasNodeType.Image || data.type === CanvasNodeType.Video) && Number.isFinite(resolutionWidth) && Number.isFinite(resolutionHeight) && resolutionWidth > 0 && resolutionHeight > 0 ? `${Math.round(resolutionWidth)}×${Math.round(resolutionHeight)}` : "";
-    const billingLabel = data.type === CanvasNodeType.Image || data.type === CanvasNodeType.Video ? canvasBillingLabel(data) : "";
     const titleDraftRef = useRef(titleDraft);
     const titleInputStampRef = useRef<CanvasEditStamp | undefined>(undefined);
     const contentDraftRef = useRef(contentDraft);
@@ -401,16 +400,23 @@ export const CanvasNode = React.memo(function CanvasNode({
         onEditingFinished?.(data.id);
     }, [data.id, editSession, onEditingFinished]);
 
+    const scaleRef = useRef(scale);
+    scaleRef.current = scale;
+
     useEffect(() => {
         if (contentEnabled) return;
+        const wasEditing = editingTitleRef.current || editingContentRef.current;
         if (editingTitleRef.current) captureTitleEdit();
         if (editingContentRef.current) captureContentEdit();
+        if (titleInputRef.current && document.activeElement === titleInputRef.current) titleInputRef.current.blur();
+        if (textareaRef.current && document.activeElement === textareaRef.current) textareaRef.current.blur();
         editingTitleRef.current = false;
         editingContentRef.current = false;
         setIsEditingTitle(false);
         setIsEditingContent(false);
         setContentDraft(null);
-    }, [captureContentEdit, captureTitleEdit, contentEnabled]);
+        if (wasEditing) onEditingFinished?.(data.id);
+    }, [captureContentEdit, captureTitleEdit, contentEnabled, data.id, onEditingFinished]);
 
     useEffect(() => {
         if (!isEditingTitle) return;
@@ -540,7 +546,8 @@ export const CanvasNode = React.memo(function CanvasNode({
             onMove: (event) => {
             if (!resizeRef.current.isResizing) return;
 
-            const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
+            const liveScale = scaleRef.current;
+            const safeScale = Number.isFinite(liveScale) && liveScale > 0 ? liveScale : 1;
             const dx = (event.clientX - resizeRef.current.startX) / safeScale;
             const dy = (event.clientY - resizeRef.current.startY) / safeScale;
             const fromLeft = resizeRef.current.corner.includes("left");
@@ -669,11 +676,6 @@ export const CanvasNode = React.memo(function CanvasNode({
         >
             {!referenceSelectionState && (
                 <div ref={titleControlRef} data-canvas-node-title className="absolute left-3 right-3 bottom-[calc(100%+8px)] z-[65]" style={{ touchAction: "none" }} onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
-                    {billingLabel ? (
-                        <div className="mb-0.5 flex justify-end">
-                            <span data-node-credits className="pointer-events-none whitespace-nowrap text-right text-[10px] opacity-60" style={{ color: theme.node.text }}>{billingLabel}</span>
-                        </div>
-                    ) : null}
                     <div className="flex min-w-0 items-center justify-between gap-3">
                     {touchMode && isSelected && hasVideoContent && !isEditingTitle ? <button
                         type="button" data-canvas-node-drag-handle aria-label="拖动视频节点"
@@ -843,13 +845,12 @@ export const CanvasNode = React.memo(function CanvasNode({
                         task={generationTask}
                         failedImage={selectedFailedImage}
                         retryMode={selectedGenerationView?.retryMode}
-                        onRetryFailedImage={selectedFailedImage && onRetryBatchImage ? () => onRetryBatchImage(data, selectedFailedImage.id) : undefined}
-                        onDeleteFailedImage={selectedFailedImage && onDeleteBatchImage ? () => onDeleteBatchImage(data.id, selectedFailedImage.id) : undefined}
+                        onRetry={selectedFailedImage && onRetryBatchImage ? () => onRetryBatchImage(data, selectedFailedImage.id) : onRetry && !saveFailed ? handleContentRetry : undefined}
+                        onDelete={selectedFailedImage && onDeleteBatchImage ? () => onDeleteBatchImage(data.id, selectedFailedImage.id) : onDeleteGenerationCard && selectedGenerationCard.status === "error" ? () => onDeleteGenerationCard(data.id, selectedGenerationCard.id) : undefined}
                     /> : null}
                 </div>
 
                 {mediaScope && (data.type === "scene-plan" || [CanvasNodeType.Image, CanvasNodeType.Video, CanvasNodeType.Audio].includes(data.type as CanvasNodeType)) ? <CanvasUploadStatus scope={mediaScope} node={data} theme={theme} previewUrl={previewUrl} previewStatus={previewStatus} /> : null}
-                {data.type === CanvasNodeType.Video ? <CanvasVideoEditStatus scope={mediaScope} node={data} theme={theme} /> : null}
                 {data.metadata?.status === "loading" && !generationPreviewReady && !selectedGenerationCard && (hasTextContent || hasImageContent || hasVideoContent || hasAudioContent || isQueryRecovering) ? <div role={isQueryRecovering ? "status" : undefined} className="pointer-events-none absolute left-3 top-3 z-[65] flex items-center gap-2 rounded-full px-3 py-1.5 text-xs" style={{ background: theme.toolbar.panel, color: theme.node.text }}><RefreshCw className="size-3.5 animate-spin" />{canvasNodeLoadingLabel(data, generationTask, isQueryRecovering)}</div> : null}
                 {generationWarning && (!selectedGenerationCard || generationPreviewAvailable || generationPreviewReady) && (hasImageContent || hasVideoContent || hasAudioContent || generationPreviewReady) ? <GenerationWarning message={generationWarning} theme={theme} queryLabel={data.type === CanvasNodeType.Video ? "核对平台状态" : data.type === CanvasNodeType.Image ? "查询并恢复原任务" : "查询原任务"} onQueryOriginal={!saveFailed && data.metadata?.taskReviewRequired && onRetry ? () => onRetry(data) : undefined} /> : null}
 

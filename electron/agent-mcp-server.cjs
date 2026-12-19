@@ -167,8 +167,17 @@ function createAgentMcpServerManager({ agentMcpFile, dispatchTool, stdioScriptPa
     let listeningPort = 0;
     let lastError = "";
     let settings = readAgentMcpSettings(agentMcpFile);
+    let lifecycleLock = Promise.resolve();
     const sseSessions = new Map(); // sessionId -> { res, keepalive }
     const streamSessions = new Set();
+    const MAX_STREAM_SESSIONS = 500;
+    const trackStreamSession = (sid) => {
+        if (streamSessions.size >= MAX_STREAM_SESSIONS) {
+            const oldest = streamSessions.values().next().value;
+            if (oldest) streamSessions.delete(oldest);
+        }
+        streamSessions.add(sid);
+    };
 
     async function handleJsonRpcEnvelope(envelope) {
         if (!envelope || typeof envelope !== "object" || envelope.jsonrpc !== "2.0" || typeof envelope.method !== "string") {
@@ -191,7 +200,7 @@ function createAgentMcpServerManager({ agentMcpFile, dispatchTool, stdioScriptPa
             const requestedProtocol = String(envelope.params?.protocolVersion || "").trim();
             const protocolVersion = SUPPORTED_MCP_PROTOCOLS.has(requestedProtocol) ? requestedProtocol : "2025-06-18";
             const sessionId = crypto.randomUUID();
-            streamSessions.add(sessionId);
+            trackStreamSession(sessionId);
             return {
                 status: 200,
                 sessionId,
@@ -322,7 +331,13 @@ function createAgentMcpServerManager({ agentMcpFile, dispatchTool, stdioScriptPa
             return;
         }
 
-        const urlObj = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
+        let urlObj;
+        try {
+            urlObj = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
+        } catch {
+            writeJson(res, 400, { ok: false, error: "Invalid request URL" }, corsHeaders);
+            return;
+        }
         const pathname = urlObj.pathname;
 
         if (pathname === "/api/agent/health" && req.method === "GET") {
@@ -510,9 +525,15 @@ function createAgentMcpServerManager({ agentMcpFile, dispatchTool, stdioScriptPa
                     writeJson(res, err.statusCode || 400, { ok: false, error: err.message }, corsHeaders);
                     return;
                 }
-                const toolName = pathname === "/api/tools"
-                    ? String(body.name || "").trim()
-                    : decodeURIComponent(pathname.slice("/api/agent/tools/".length)).trim();
+                let toolName = "";
+                try {
+                    toolName = pathname === "/api/tools"
+                        ? String(body.name || "").trim()
+                        : decodeURIComponent(pathname.slice("/api/agent/tools/".length)).trim();
+                } catch {
+                    writeJson(res, 400, { ok: false, error: "无效的工具路径编码" }, corsHeaders);
+                    return;
+                }
                 const toolArgs = pathname === "/api/tools"
                     ? (body.input && typeof body.input === "object" ? body.input : {})
                     : body;
@@ -567,30 +588,38 @@ function createAgentMcpServerManager({ agentMcpFile, dispatchTool, stdioScriptPa
         }
     }
 
+    function runSerialized(task) {
+        const next = lifecycleLock.catch(() => {}).then(task);
+        lifecycleLock = next.catch(() => {});
+        return next;
+    }
+
     async function startOrSync(nextSettings) {
-        settings = nextSettings || readAgentMcpSettings(agentMcpFile);
-        lastError = "";
-        await stop();
-        if (!settings.enabled) {
-            return getStatus();
-        }
-        try {
-            server = await listenOnPort(settings.port);
-            listeningPort = server.address().port;
-        } catch (err) {
-            if (err && err.code === "EADDRINUSE") {
-                try {
-                    server = await listenOnPort(0);
-                    listeningPort = server.address().port;
-                    lastError = `默认端口 ${settings.port} 已被其他程序占用，已自动改用空闲端口 ${listeningPort}`;
-                } catch (fallbackErr) {
-                    lastError = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
-                }
-            } else {
-                lastError = err instanceof Error ? err.message : String(err);
+        return runSerialized(async () => {
+            settings = nextSettings || readAgentMcpSettings(agentMcpFile);
+            lastError = "";
+            await stop();
+            if (!settings.enabled) {
+                return getStatus();
             }
-        }
-        return getStatus();
+            try {
+                server = await listenOnPort(settings.port);
+                listeningPort = server.address().port;
+            } catch (err) {
+                if (err && err.code === "EADDRINUSE") {
+                    try {
+                        server = await listenOnPort(0);
+                        listeningPort = server.address().port;
+                        lastError = `默认端口 ${settings.port} 已被其他程序占用，已自动改用空闲端口 ${listeningPort}`;
+                    } catch (fallbackErr) {
+                        lastError = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+                    }
+                } else {
+                    lastError = err instanceof Error ? err.message : String(err);
+                }
+            }
+            return getStatus();
+        });
     }
 
     async function updateSettings(patch) {

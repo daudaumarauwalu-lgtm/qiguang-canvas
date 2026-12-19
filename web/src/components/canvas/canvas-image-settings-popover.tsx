@@ -7,8 +7,9 @@ import { useTranslation } from "react-i18next";
 import { ImageSettingsPanel } from "@/components/image-settings-panel";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { inferMediaScale } from "@/lib/media-size";
-import { normalizeImageCount } from "@/lib/platform-model-parameters";
+import { imageParameterPatch, normalizeImageCount } from "@/lib/platform-model-parameters";
 import { imageGenerationSummary } from "@/lib/canvas/canvas-generation-summary";
+import { resolveLocalImageModelParameters } from "@/lib/midjourney-local";
 import { usePlatformModelDirectory } from "@/hooks/use-platform-model-directory";
 import { filterRemoteModels, matchRemoteModel } from "@/services/platform-model-directory";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -40,13 +41,20 @@ export function CanvasImageSettingsPopover({ config, onConfigChange, onImageVari
     const open = controlledOpen ?? internalOpen;
     const [buttonRect, setButtonRect] = useState<DOMRect | null>(null);
     const directory = usePlatformModelDirectory(config.channelMode === "remote");
-    const selected = matchRemoteModel(directory.models, config.model || config.imageModel, "image") || filterRemoteModels(directory.models, "image")[0];
-    const remote = imageGenerationSummary(selected, config, t("settingsPanels.common.defaultVersion"));
+    const selected = config.channelMode === "remote"
+        ? matchRemoteModel(directory.models, config.model || config.imageModel, "image") || filterRemoteModels(directory.models, "image")[0]
+        : resolveLocalImageModelParameters(config, config.model || config.imageModel);
+    const effectiveConfig = config.channelMode !== "remote" && selected
+        ? { ...config, ...imageParameterPatch(selected, config, true) }
+        : config;
+    const remote = imageGenerationSummary(selected, effectiveConfig, t("settingsPanels.common.defaultVersion"));
     const scale = /^[124]k$/i.test(config.size) ? config.size : inferMediaScale(config.size);
     const localResolution = scale === "auto" ? t("settingsPanels.common.auto") : scale.toUpperCase();
     const summary = config.channelMode === "remote"
         ? remote ? `${remote.version}·${remote.resolution}·${t("canvas.controls.generations", { count: remote.count })}` : t("settingsPanels.common.parameters")
-        : `${t("settingsPanels.common.defaultVersion")}·${localResolution}·${t("canvas.controls.images", { count: normalizeImageCount(config.count) })}`;
+        : remote
+            ? `${remote.version}·${remote.resolution}·直出4张`
+            : `${t("settingsPanels.common.defaultVersion")}·${localResolution}·${t("canvas.controls.images", { count: normalizeImageCount(config.count) })}`;
     const updateOpen = (nextOpen: boolean) => {
         setOpen(nextOpen);
         onOpenChange?.(nextOpen);
@@ -132,7 +140,7 @@ function ImageSettingsPortal({
     } as const;
 
     return createPortal(
-        <div ref={panelRef} data-canvas-settings-popover="image" className="canvas-image-settings-popover" style={style} onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
+        <div ref={panelRef} data-canvas-settings-popover="image" data-canvas-no-zoom className="canvas-image-settings-popover" style={style} onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
             <ImageSettingsPanel config={config} model={config.model} synchronizeDefaults={false} onConfigChange={(key, value) => onConfigChange(key, value)} onImageVariantChange={onImageVariantChange} onImageOutputFormatChange={onImageOutputFormatChange} theme={theme} className="space-y-4" />
         </div>,
         document.body,

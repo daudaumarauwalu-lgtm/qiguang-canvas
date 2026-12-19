@@ -15,6 +15,7 @@ type ImageClipboardRuntime = {
 export type CanvasImageClipboardOutcome = "copied" | "source-unavailable" | "format-unknown" | "clipboard-unavailable" | "unsupported" | "permission-denied" | "write-failed";
 export type CanvasImageClipboardInput = {
     mimeType?: string;
+    storageKey?: string;
     readOriginal: () => Promise<Blob | null>;
     onOriginalReady?: () => void;
 };
@@ -35,6 +36,7 @@ const copyOnlyMetadataKeys = new Set<keyof CanvasNodeMetadata>([
     "primaryImageId",
     "imageSwapFaceSourceId",
     "storageKey",
+    "sourceVideoStorageKey",
     "mimeType",
     "bytes",
     "durationMs",
@@ -58,14 +60,18 @@ const copyOnlyMetadataKeys = new Set<keyof CanvasNodeMetadata>([
 // A user-created duplicate retains the visible result and editable inputs, but starts as an
 // independent snapshot. Reusing the source task/history identity would make a later cloud upload
 // look like the source result changed underneath the same immutable receipt.
-export function cloneCanvasNodeForUser(source: CanvasNodeData, targetId = source.id): CanvasNodeData {
+export function cloneCanvasNodeForUser(
+    source: CanvasNodeData,
+    targetId = source.id,
+    options?: { preserveGroupId?: boolean; idMap?: ReadonlyMap<string, string> },
+): CanvasNodeData {
     const copy = structuredClone(source);
     copy.id = targetId;
     const metadata = copy.metadata;
     if (!metadata) return copy;
-    if (targetId !== source.id) {
-        if (metadata.promptDocument) metadata.promptDocument = remapPromptDocumentNodeId(metadata.promptDocument, source.id, targetId);
-        if (metadata.composerDocument) metadata.composerDocument = remapPromptDocumentNodeId(metadata.composerDocument, source.id, targetId);
+    if (options?.idMap || targetId !== source.id) {
+        if (metadata.promptDocument) metadata.promptDocument = remapPromptDocumentReferences(metadata.promptDocument, source.id, targetId, options?.idMap);
+        if (metadata.composerDocument) metadata.composerDocument = remapPromptDocumentReferences(metadata.composerDocument, source.id, targetId, options?.idMap);
     }
     delete metadata.scenePlanOutputId;
     delete metadata.generationBilling;
@@ -89,7 +95,8 @@ export function cloneCanvasNodeForUser(source: CanvasNodeData, targetId = source
     delete metadata.primaryImageId;
     delete metadata.texts;
     delete metadata.primaryTextId;
-    delete metadata.groupId;
+    if (!options?.preserveGroupId) delete metadata.groupId;
+    else if (metadata.groupId && options.idMap) metadata.groupId = options.idMap.get(metadata.groupId);
     metadata.status = metadata.content || metadata.storageKey ? "success" : "idle";
     return copy;
 }
@@ -116,33 +123,117 @@ export function createCanvasNodeCopyWithConnections(source: CanvasNodeData, conn
     return { node, connections: copiedConnections };
 }
 
-function remapPromptDocumentNodeId(document: CanvasNodeMetadata["promptDocument"], fromNodeId: string, toNodeId: string) {
-    if (!document?.parts.some((part) => part.type === "reference" && part.nodeId === fromNodeId)) return document;
+function remapPromptDocumentReferences(
+    document: CanvasNodeMetadata["promptDocument"],
+    fromNodeId: string,
+    toNodeId: string,
+    idMap?: ReadonlyMap<string, string>,
+) {
+    const resolveTarget = (nodeId: string) => idMap?.get(nodeId) ?? (nodeId === fromNodeId ? toNodeId : nodeId);
+    if (!document?.parts.some((part) => part.type === "reference" && resolveTarget(part.nodeId) !== part.nodeId)) return document;
     return {
         ...document,
-        parts: document.parts.map((part) => (part.type === "reference" && part.nodeId === fromNodeId ? { ...part, nodeId: toNodeId } : part)),
+        parts: document.parts.map((part) => (part.type === "reference" ? { ...part, nodeId: resolveTarget(part.nodeId) } : part)),
     };
 }
 
+function normalizeImageMime(raw?: string) {
+    const clean = raw?.split(";")[0].trim().toLowerCase() || "";
+    return clean === "image/jpg" ? "image/jpeg" : clean;
+}
+
+async function convertImageBlobToPng(blob: Blob): Promise<Blob> {
+    if (typeof createImageBitmap === "function" && typeof OffscreenCanvas !== "undefined") {
+        const bitmap = await createImageBitmap(blob);
+        try {
+            const canvas = new OffscreenCanvas(Math.max(1, bitmap.width), Math.max(1, bitmap.height));
+            const ctx = canvas.getContext("2d");
+            if (!ctx) throw new Error("CANVAS_2D_UNAVAILABLE");
+            ctx.drawImage(bitmap, 0, 0);
+            return await canvas.convertToBlob({ type: "image/png" });
+        } finally {
+            bitmap.close();
+        }
+    }
+    if (typeof document === "undefined" || typeof Image === "undefined") {
+        throw new Error("IMAGE_PNG_TRANSCODE_UNAVAILABLE");
+    }
+    const url = URL.createObjectURL(blob);
+    try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+            const el = new Image();
+            el.onload = () => resolve(el);
+            el.onerror = () => reject(new Error("IMAGE_DECODE_FAILED"));
+            el.src = url;
+        });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, img.naturalWidth || img.width);
+        canvas.height = Math.max(1, img.naturalHeight || img.height);
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("CANVAS_2D_UNAVAILABLE");
+        ctx.drawImage(img, 0, 0);
+        return await new Promise<Blob>((resolve, reject) => {
+            canvas.toBlob((out) => (out ? resolve(out) : reject(new Error("PNG_ENCODE_FAILED"))), "image/png");
+        });
+    } finally {
+        URL.revokeObjectURL(url);
+    }
+}
+
 // External image copy contains only the original bytes, never a canvas packet.
-// Start the write during the gesture; unsupported formats are never converted.
-export function copyCanvasImageToSystemClipboard(input: CanvasImageClipboardInput, runtime?: ImageClipboardRuntime): Promise<CanvasImageClipboardOutcome> {
+// Desktop writes native OS clipboard directly (with PNG fallback for WebP/AVIF/SVG).
+export async function copyCanvasImageToSystemClipboard(input: CanvasImageClipboardInput, runtime?: ImageClipboardRuntime): Promise<CanvasImageClipboardOutcome> {
+    const mime = normalizeImageMime(input.mimeType);
+    if (!mime.startsWith("image/")) return "format-unknown";
+
+    const desktopWriteImage = !runtime && typeof window !== "undefined" ? window.desktopApi?.writeClipboardImage : undefined;
+    if (typeof desktopWriteImage === "function") {
+        let blob: Blob | null = null;
+        try {
+            blob = await input.readOriginal();
+        } catch {
+            return "source-unavailable";
+        }
+        if (!blob || !blob.size) return "source-unavailable";
+        const blobMime = normalizeImageMime(blob.type);
+        if (blobMime && blobMime !== mime) return "source-unavailable";
+        input.onOriginalReady?.();
+        try {
+            const bytes = new Uint8Array(await blob.arrayBuffer());
+            const originFields = input.storageKey ? { storageKey: input.storageKey } : {};
+            const direct = await desktopWriteImage({ bytes, mimeType: mime, ...originFields });
+            if (direct?.ok) return "copied";
+            const typedSource = blobMime ? blob : blob.slice(0, blob.size, mime);
+            const pngBlob = await convertImageBlobToPng(typedSource);
+            const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
+            const fallback = await desktopWriteImage({ bytes: pngBytes, mimeType: "image/png", ...originFields });
+            return fallback?.ok ? "copied" : "write-failed";
+        } catch {
+            return "write-failed";
+        }
+    }
+
     let active: ImageClipboardRuntime;
     try { active = runtime || browserImageClipboardRuntime(); }
-    catch { return Promise.resolve("clipboard-unavailable"); }
-    const mime = input.mimeType?.split(";")[0].trim().toLowerCase();
-    if (!mime?.startsWith("image/")) return Promise.resolve("format-unknown");
-    if (!active.supports(mime)) return Promise.resolve("unsupported");
+    catch { return "clipboard-unavailable"; }
+
+    const directSupported = active.supports(mime);
+    const canTranscodePng = !runtime && active.supports("image/png") && (typeof createImageBitmap === "function" || typeof document !== "undefined");
+    if (!directSupported && !canTranscodePng) return "unsupported";
+
+    const targetMime = directSupported ? mime : "image/png";
     let sourceFailed = false;
-    const source = Promise.resolve().then(input.readOriginal).then(blob => {
-        if (!blob || blob.type !== mime) throw new Error("IMAGE_CLIPBOARD_SOURCE_MISMATCH");
+    const source = Promise.resolve().then(input.readOriginal).then(async (blob) => {
+        const blobMime = normalizeImageMime(blob?.type);
+        if (!blob || !blob.size || (blobMime && blobMime !== mime)) throw new Error("IMAGE_CLIPBOARD_SOURCE_MISMATCH");
         input.onOriginalReady?.();
-        return blob;
+        const typedBlob = blobMime ? blob : blob.slice(0, blob.size, mime);
+        return directSupported ? typedBlob : await convertImageBlobToPng(typedBlob);
     });
     // Consume source failure even when the platform refuses the item synchronously.
     const readable = source.then(() => true, () => { sourceFailed = true; return false; });
     let write: Promise<void>;
-    try { write = Promise.resolve(active.write([active.createItem({ [mime]: source })])); }
+    try { write = Promise.resolve(active.write([active.createItem({ [targetMime]: source })])); }
     catch (error) { write = Promise.reject(error); }
     return write.then(async () => {
         if (!await readable) return "source-unavailable";

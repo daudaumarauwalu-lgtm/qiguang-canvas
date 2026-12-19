@@ -72,6 +72,20 @@ export default defineConfig(({ mode }) => {
                 "@": resolve(webDir, "src"),
             },
         },
+        build: {
+            rollupOptions: {
+                output: {
+                    manualChunks(id) {
+                        if (!id.includes("node_modules")) return undefined;
+                        if (id.includes("/antd/") || id.includes("/@ant-design/") || id.includes("/@rc-component/") || id.includes("/rc-")) return "vendor-antd";
+                        if (id.includes("/lucide-react/")) return "vendor-icons";
+                        if (id.includes("/react/") || id.includes("/react-dom/") || id.includes("/react-router") || id.includes("/scheduler/") || id.includes("/zustand/") || id.includes("/@tanstack/") || id.includes("/react-i18next/") || id.includes("/motion/") || id.includes("/framer-motion/") || id.includes("/radix-ui/") || id.includes("/@radix-ui/")) return "vendor-react";
+                        if (id.includes("/axios/") || id.includes("/fflate/") || id.includes("/localforage/") || id.includes("/dayjs/") || id.includes("/i18next/")) return "vendor-utils";
+                        return undefined;
+                    },
+                },
+            },
+        },
         define: {
             __APP_VERSION__: JSON.stringify(localVersion),
             __APP_RELEASES__: JSON.stringify(parseChangelog(localChangelog)),

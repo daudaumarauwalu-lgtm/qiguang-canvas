@@ -1,8 +1,8 @@
 import { saveAs } from "file-saver";
 
 import { createZip, readZip } from "@/lib/zip";
-import { getMediaBlob, setMediaBlob } from "@/services/file-storage";
-import { getImageBlob, setImageBlob } from "@/services/image-storage";
+import { getMediaBlob, resolveMediaUrl, setMediaBlob } from "@/services/file-storage";
+import { getImageBlob, resolveImageUrl, setImageBlob } from "@/services/image-storage";
 import type { Asset } from "@/stores/use-asset-store";
 
 type AssetExportFile = {
@@ -58,7 +58,23 @@ export async function readAssetPackage(file: File) {
         }),
     );
     for (const asset of data.assets) {
-        if (asset.kind !== "text" && asset.data.storageKey) asset.data.storageKey = importedKeys.get(asset.data.storageKey) || asset.data.storageKey;
+        if (asset.kind === "text" || !asset.data.storageKey) continue;
+        const nextKey = importedKeys.get(asset.data.storageKey) || asset.data.storageKey;
+        asset.data.storageKey = nextKey;
+        if (asset.kind === "image") {
+            const freshUrl = await resolveImageUrl(nextKey).catch(() => "");
+            if (freshUrl) {
+                asset.data.dataUrl = freshUrl;
+                if (!asset.coverUrl || /^(?:qiguang:|blob:|\/api\/)/i.test(asset.coverUrl)) {
+                    asset.coverUrl = freshUrl;
+                }
+            }
+        } else {
+            const freshUrl = await resolveMediaUrl(nextKey).catch(() => "");
+            if (freshUrl && (!asset.data.url || /^(?:qiguang:|blob:|\/api\/)/i.test(asset.data.url))) {
+                asset.data.url = freshUrl;
+            }
+        }
     }
     return data.assets;
 }

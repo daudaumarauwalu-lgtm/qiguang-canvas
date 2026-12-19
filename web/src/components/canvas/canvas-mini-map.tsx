@@ -50,7 +50,7 @@ export function Minimap({ nodes, viewport, viewportSize, onViewportChange }: { n
             scale: nextScale,
             offset: { x: (width - mapContentW) / 2, y: (height - mapContentH) / 2 },
         };
-    }, [nodes]);
+    }, [height, nodes, width]);
 
     const toMinimap = useCallback(
         (worldX: number, worldY: number) => {
@@ -119,6 +119,7 @@ export function Minimap({ nodes, viewport, viewportSize, onViewportChange }: { n
                     if (isDragging) updateViewportFromEvent(event);
                 }}
                 onPointerUp={() => setIsDragging(false)}
+                onPointerCancel={() => setIsDragging(false)}
                 onPointerLeave={() => setIsDragging(false)}
             >
                 {nodes.map((node) => {

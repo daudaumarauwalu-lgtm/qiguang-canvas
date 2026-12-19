@@ -4,6 +4,7 @@ import { AlertCircle, LoaderCircle, PauseCircle, RefreshCw, Trash2 } from "lucid
 import { canvasGenerationProgress, canvasGenerationStatusTiming, type CanvasGenerationTaskFacts } from "@/lib/canvas/canvas-generation-cards";
 import { getCanvasGenerationProgress, subscribeCanvasGenerationProgress } from "@/lib/canvas/canvas-generation-progress";
 import { canvasThemes } from "@/lib/canvas-theme";
+import { isSubmissionUnknownRefundNotice } from "@/services/api/platform-generation-request";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasGenerationCard, CanvasNodeImage } from "@/types/canvas";
 import { useCanvasEditorAccess } from "./canvas-editor-access";
@@ -14,14 +15,14 @@ type Props = {
     task?: CanvasGenerationTaskFacts;
     failedImage?: CanvasNodeImage;
     retryMode?: "query-original" | "regenerate";
-    onRetryFailedImage?: () => void;
-    onDeleteFailedImage?: () => void;
+    onRetry?: () => void;
+    onDelete?: () => void;
     audioPreviewPending?: boolean;
     panoramaPreviewPending?: boolean;
 };
 
 /** A self-contained live task display so its seconds counter never rerenders the canvas node. */
-export function CanvasGenerationStatus({ card, observing, task, failedImage, retryMode, onRetryFailedImage, onDeleteFailedImage, audioPreviewPending = false, panoramaPreviewPending = false }: Props) {
+export function CanvasGenerationStatus({ card, observing, task, failedImage, retryMode, onRetry, onDelete, audioPreviewPending = false, panoramaPreviewPending = false }: Props) {
     const { cloudEditable } = useCanvasEditorAccess();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const rootRef = useRef<HTMLDivElement>(null);
@@ -53,6 +54,9 @@ export function CanvasGenerationStatus({ card, observing, task, failedImage, ret
     const failedOrdinal = failedImage?.generationResultOrdinal;
     const title = card.failureStage === "saving" ? "视频保存失败" : unconfirmed ? "提交未确认" : failed ? "生成失败" : connecting ? "正在连接生成任务" : observationPaused ? "查询已暂停" : delivering ? "结果已生成" : running ? "生成中" : paused ? "任务暂时暂停" : failedImage ? `第${failedOrdinal === undefined ? 1 : failedOrdinal + 1}个结果失败` : "生成失败";
     const detail = unconfirmed ? "本次提交未收到模型确认，请查询原任务核对结果。" : connecting ? "正在同步原任务状态，无需重复提交。" : observationPaused ? completed ? "结果已生成，请继续查询以恢复结果。" : "当前查询已停止，可继续查询原任务。" : paused ? (card.error || (task?.id === card.taskId ? task?.error : undefined) || "任务仍在保留，等待恢复") : failedImage?.errorDetails || error;
+    const isCardFailed = Boolean(failedImage || failed || card.status === "error");
+    const canShowRetry = Boolean(onRetry && !isSubmissionUnknownRefundNotice(detail));
+    const showActions = Boolean(isCardFailed && !running && !connecting && !paused && !unconfirmed && (canShowRetry || onDelete));
 
     return (
         <div
@@ -68,20 +72,20 @@ export function CanvasGenerationStatus({ card, observing, task, failedImage, ret
             {panoramaPreviewPending ? <span>全景图已生成，正在加载</span> : audioPreviewPending ? <span>音频已生成，等待播放就绪</span> : <>
             <div
                 data-batch-image-error={failedImage?.id}
-                className={failedImage ? "pointer-events-auto flex max-w-full flex-col items-center gap-3" : "contents"}
-                onMouseDown={failedImage ? (event) => event.stopPropagation() : undefined}
-                onPointerDown={failedImage ? (event) => event.stopPropagation() : undefined}
+                className={isCardFailed && !running && !connecting && !paused && !unconfirmed ? "pointer-events-auto flex max-h-full max-w-full flex-col items-center gap-3 overflow-hidden py-3" : "contents"}
+                onMouseDown={showActions || isCardFailed ? (event) => event.stopPropagation() : undefined}
+                onPointerDown={showActions || isCardFailed ? (event) => event.stopPropagation() : undefined}
             >
-                <div className="flex items-center gap-2 text-sm font-medium">
+                <div className="flex shrink-0 items-center gap-2 text-sm font-medium">
                     {running || connecting ? <LoaderCircle className={`size-4 ${visible && documentVisible ? "animate-spin" : ""}`} style={{ color: theme.node.activeStroke }} /> : paused ? <PauseCircle className="size-4" /> : <AlertCircle className="size-4 text-red-400" />}
                     <span>{title}{running && !delivering ? progress && !progress.estimated ? ` ${progress.percent}%…` : "…" : ""}</span>
                 </div>
-                <div className="max-w-full text-xs leading-5 opacity-70">{running ? completed ? "正在恢复并保存原任务结果" : progress?.label : detail}</div>
-                {elapsed === undefined ? null : <div className="text-[11px] tabular-nums opacity-55">{timing.elapsedLabel} {elapsed}</div>}
-                {failedImage && (onRetryFailedImage || onDeleteFailedImage) ? (
-                    <div className="flex items-center gap-2">
-                        {onRetryFailedImage ? <button type="button" className="flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }} onClick={(event) => { event.stopPropagation(); onRetryFailedImage(); }}><RefreshCw className="size-3.5" />{retryMode === "query-original" ? "重新检查并保存" : "重新生成"}</button> : null}
-                        {onDeleteFailedImage ? <button type="button" className="grid size-8 place-items-center rounded-lg border transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }} aria-label="删除" title="删除" onClick={(event) => { event.stopPropagation(); onDeleteFailedImage(); }}><Trash2 className="size-3.5" /></button> : null}
+                <div className={isCardFailed && !running && !connecting && !paused && !unconfirmed ? "thin-scrollbar max-h-[55%] max-w-full select-text overflow-y-auto break-words px-1 text-xs leading-5 opacity-75" : "max-w-full text-xs leading-5 opacity-70"}>{running ? completed ? "正在恢复并保存原任务结果" : progress?.label : detail}</div>
+                {elapsed === undefined ? null : <div className="shrink-0 text-[11px] tabular-nums opacity-55">{timing.elapsedLabel} {elapsed}</div>}
+                {showActions ? (
+                    <div className="flex shrink-0 items-center gap-2">
+                        {canShowRetry ? <button type="button" className="flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }} onClick={(event) => { event.stopPropagation(); onRetry?.(); }}><RefreshCw className="size-3.5" />{retryMode === "query-original" ? "重新检查并保存" : "重新生成"}</button> : null}
+                        {onDelete ? <button type="button" className="grid size-8 cursor-pointer place-items-center rounded-lg border transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }} aria-label="删除" title="删除" onClick={(event) => { event.stopPropagation(); onDelete(); }}><Trash2 className="size-3.5" /></button> : null}
                     </div>
                 ) : null}
             </div>

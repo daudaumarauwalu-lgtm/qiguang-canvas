@@ -15,8 +15,9 @@ import {
 } from "@/lib/canvas/canvas-agent-layout";
 import type { CanvasAgentOp, CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
 import { isToolRequiringConfirmationSummary } from "@/lib/agent/desktop-agent-helpers";
-import { getMediaBlob, uploadMediaFile } from "@/services/file-storage";
-import { getImageBlob, uploadImage } from "@/services/image-storage";
+import { getMediaBlob, readMediaMeta, resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
+import { getImageBlob, readImageUrlMeta, resolveImageUrl, uploadImage } from "@/services/image-storage";
+import { hasDesktopMediaBlob } from "@/services/desktop-media-storage";
 import { useAgentStore, type AgentCanvasContext } from "@/stores/use-agent-store";
 import { useCanvasPreferencesStore } from "@/stores/canvas/use-canvas-preferences-store";
 import { useCanvasStore, type CanvasProject } from "@/stores/canvas/use-canvas-store";
@@ -314,14 +315,46 @@ export function DesktopAgentBridge() {
                         let guessedKind = item.kind;
                         let defaultTitle = item.title || "";
 
+                        let size: { width: number; height: number } | undefined;
+                        let metadata: CanvasNodeMetadata | undefined;
+
                         if (item.filePath && item.filePath.trim()) {
-                            const fileData = await api.readLocalFileForAgent(item.filePath);
-                            sourceInput = base64ToBlob(fileData.bufferBase64, fileData.mimeType);
-                            defaultTitle = defaultTitle || fileData.fileName;
-                            if (!guessedKind) {
-                                if (fileData.mimeType.startsWith("video/")) guessedKind = "video";
-                                else if (fileData.mimeType.startsWith("audio/")) guessedKind = "audio";
-                                else guessedKind = "image";
+                            if (typeof api.importLocalMediaFileForAgent === "function") {
+                                // Fast path: copy directly on disk into data/media/ without 700MB base64 IPC round-trip.
+                                const direct = await api.importLocalMediaFileForAgent(item.filePath);
+                                guessedKind = guessedKind || direct.kind;
+                                defaultTitle = defaultTitle || direct.fileName;
+                                if (guessedKind === "video") {
+                                    const url = (await resolveMediaUrl(direct.storageKey)) || undefined;
+                                    const meta = url ? await readMediaMeta(url, "video").catch(() => ({} as { width?: number; height?: number; durationMs?: number })) : {};
+                                    const uploaded = { storageKey: direct.storageKey, url, bytes: direct.bytes, mimeType: direct.mimeType, ...meta };
+                                    size = uploaded.width && uploaded.height ? fitNodeSize(uploaded.width, uploaded.height) : agentCanvasGenerationSize("16:9", "video");
+                                    metadata = videoMetadata(uploaded);
+                                    defaultTitle = defaultTitle || "导入视频";
+                                } else if (guessedKind === "audio") {
+                                    const url = (await resolveMediaUrl(direct.storageKey)) || undefined;
+                                    const meta = url ? await readMediaMeta(url, "audio").catch(() => ({} as { durationMs?: number })) : {};
+                                    const uploaded = { storageKey: direct.storageKey, url, bytes: direct.bytes, mimeType: direct.mimeType, ...meta };
+                                    size = agentCanvasGenerationSize(undefined, "audio");
+                                    metadata = audioMetadata(uploaded);
+                                    defaultTitle = defaultTitle || "导入音频";
+                                } else {
+                                    const url = (await resolveImageUrl(direct.storageKey)) || undefined;
+                                    const meta = url ? await readImageUrlMeta(url).catch(() => null) : null;
+                                    const uploaded = { storageKey: direct.storageKey, url, bytes: direct.bytes, mimeType: direct.mimeType, ...(meta || {}) };
+                                    size = fitNodeSize(uploaded.width || 1024, uploaded.height || 1024);
+                                    metadata = imageMetadata(uploaded);
+                                    defaultTitle = defaultTitle || "导入图片";
+                                }
+                            } else {
+                                const fileData = await api.readLocalFileForAgent(item.filePath);
+                                sourceInput = base64ToBlob(fileData.bufferBase64, fileData.mimeType);
+                                defaultTitle = defaultTitle || fileData.fileName;
+                                if (!guessedKind) {
+                                    if (fileData.mimeType.startsWith("video/")) guessedKind = "video";
+                                    else if (fileData.mimeType.startsWith("audio/")) guessedKind = "audio";
+                                    else guessedKind = "image";
+                                }
                             }
                         } else if (item.url && item.url.trim()) {
                             sourceInput = item.url.trim();
@@ -339,26 +372,25 @@ export function DesktopAgentBridge() {
                         }
 
                         const nodeId = `${guessedKind}-${nanoid(8)}`;
-                        let size: { width: number; height: number };
-                        let metadata: CanvasNodeMetadata;
-
-                        if (guessedKind === "video") {
-                            const uploaded = await uploadMediaFile(sourceInput, "video", { kind: "video" });
-                            size = uploaded.width && uploaded.height
-                                ? fitNodeSize(uploaded.width, uploaded.height)
-                                : agentCanvasGenerationSize("16:9", "video");
-                            metadata = videoMetadata(uploaded);
-                            defaultTitle = defaultTitle || "导入视频";
-                        } else if (guessedKind === "audio") {
-                            const uploaded = await uploadMediaFile(sourceInput, "audio", { kind: "audio" });
-                            size = agentCanvasGenerationSize(undefined, "audio");
-                            metadata = audioMetadata(uploaded);
-                            defaultTitle = defaultTitle || "导入音频";
-                        } else {
-                            const uploaded = await uploadImage(sourceInput);
-                            size = fitNodeSize(uploaded.width || 1024, uploaded.height || 1024);
-                            metadata = imageMetadata(uploaded);
-                            defaultTitle = defaultTitle || "导入图片";
+                        if (!size || !metadata) {
+                            if (guessedKind === "video") {
+                                const uploaded = await uploadMediaFile(sourceInput, "video", { kind: "video" });
+                                size = uploaded.width && uploaded.height
+                                    ? fitNodeSize(uploaded.width, uploaded.height)
+                                    : agentCanvasGenerationSize("16:9", "video");
+                                metadata = videoMetadata(uploaded);
+                                defaultTitle = defaultTitle || "导入视频";
+                            } else if (guessedKind === "audio") {
+                                const uploaded = await uploadMediaFile(sourceInput, "audio", { kind: "audio" });
+                                size = agentCanvasGenerationSize(undefined, "audio");
+                                metadata = audioMetadata(uploaded);
+                                defaultTitle = defaultTitle || "导入音频";
+                            } else {
+                                const uploaded = await uploadImage(sourceInput);
+                                size = fitNodeSize(uploaded.width || 1024, uploaded.height || 1024);
+                                metadata = imageMetadata(uploaded);
+                                defaultTitle = defaultTitle || "导入图片";
+                            }
                         }
 
                         const sourceIds = Array.isArray(item.sourceNodeIds) ? item.sourceNodeIds : [];
@@ -724,11 +756,16 @@ export function DesktopAgentBridge() {
 
                     const timeoutSec = Math.min(600, Math.max(5, Number(args.timeoutSeconds) || 120));
                     const deadline = Date.now() + timeoutSec * 1000;
+                    const initialTriggerNode = ctx.snapshot.nodes.find((n) => n.id === targetNodeId);
+                    const initialRunId = initialTriggerNode?.metadata?.generationRunId || "";
+                    const initialStorageKey = initialTriggerNode?.metadata?.storageKey || "";
+                    const initialContent = initialTriggerNode?.metadata?.content || "";
                     const initialChildIds = new Set(
                         ctx.snapshot.connections
                             .filter((c) => c.fromNodeId === targetNodeId)
                             .map((c) => c.toNodeId),
                     );
+                    let sawTriggerRunning = false;
 
                     // Give queueMicrotask inside useAgentBridge a brief moment to kick off generation
                     await delay(120);
@@ -742,16 +779,26 @@ export function DesktopAgentBridge() {
                         const childIds = snap.connections
                             .filter((c) => c.fromNodeId === targetNodeId)
                             .map((c) => c.toNodeId);
+                        // Only match newly created child nodes (never stale pre-existing children from prior runs).
                         const newChildNodes = snap.nodes.filter(
-                            (n) => childIds.includes(n.id) && (!initialChildIds.has(n.id) || existingNodeId),
+                            (n) => childIds.includes(n.id) && !initialChildIds.has(n.id),
                         );
                         const triggerNode = snap.nodes.find((n) => n.id === targetNodeId);
+                        const triggerStatus = triggerNode?.metadata?.status;
+                        if (triggerStatus === "loading") sawTriggerRunning = true;
+                        const triggerUpdatedForNewRun = Boolean(
+                            triggerNode && (
+                                sawTriggerRunning
+                                || (triggerNode.metadata?.generationRunId && triggerNode.metadata.generationRunId !== initialRunId)
+                                || (triggerNode.metadata?.storageKey && triggerNode.metadata.storageKey !== initialStorageKey)
+                                || (triggerNode.metadata?.content && triggerNode.metadata.content !== initialContent)
+                            ),
+                        );
 
-                        if (mode === "text" && triggerNode) {
-                            const st = triggerNode.metadata?.status;
-                            if (st === "success" || st === "error") {
+                        if (mode === "text" && triggerNode && (!existingNodeId || triggerUpdatedForNewRun)) {
+                            if (triggerStatus === "success" || triggerStatus === "error") {
                                 return {
-                                    ok: st === "success",
+                                    ok: triggerStatus === "success",
                                     projectId: snap.projectId,
                                     triggerNodeId: targetNodeId,
                                     resultNodes: [summarizeNode(triggerNode, true)],
@@ -771,12 +818,20 @@ export function DesktopAgentBridge() {
                                     resultNodes: newChildNodes.map((n) => summarizeNode(n, true)),
                                 };
                             }
-                        } else if (triggerNode?.metadata?.status === "error") {
+                        } else if (existingNodeId && triggerNode && triggerUpdatedForNewRun && (triggerStatus === "success" || triggerStatus === "error")) {
+                            return {
+                                ok: triggerStatus === "success",
+                                projectId: snap.projectId,
+                                triggerNodeId: targetNodeId,
+                                resultNodes: [summarizeNode(triggerNode, true)],
+                                ...(triggerStatus === "error" ? { error: triggerNode.metadata?.errorDetails || "生成失败" } : {}),
+                            };
+                        } else if (triggerStatus === "error" && (!existingNodeId || triggerUpdatedForNewRun)) {
                             return {
                                 ok: false,
                                 projectId: snap.projectId,
                                 triggerNodeId: targetNodeId,
-                                error: triggerNode.metadata?.errorDetails || "生成失败",
+                                error: triggerNode?.metadata?.errorDetails || "生成失败",
                             };
                         }
                         await delay(450);
@@ -824,6 +879,30 @@ export function DesktopAgentBridge() {
                         ? meta.images.find((item) => item.id === meta.primaryImageId) || meta.images[0]
                         : undefined;
                     const storageKey = primaryImg?.storageKey || meta.storageKey;
+                    const includeImage = args.includeBase64Image !== false;
+                    const hasDiskCopy = storageKey ? await hasDesktopMediaBlob(storageKey) : false;
+                    if (hasDiskCopy && storageKey && (node.type !== "image" || !includeImage)) {
+                        const diskMeta = await api.hasMediaFile?.(storageKey);
+                        const mimeType = (diskMeta && diskMeta.exists ? diskMeta.mimeType : "") || primaryImg?.mimeType || meta.mimeType || "application/octet-stream";
+                        const exported = await api.exportAgentMediaFile({
+                            storageKey,
+                            bytesBase64: "",
+                            mimeType,
+                            suggestedName: node.title || node.id,
+                            outputDir: typeof args.outputDir === "string" ? args.outputDir : undefined,
+                        });
+                        return {
+                            nodeId: node.id,
+                            kind: node.type,
+                            title: node.title,
+                            mimeType: exported.mimeType,
+                            bytes: exported.bytes,
+                            width: primaryImg?.naturalWidth || meta.naturalWidth || undefined,
+                            height: primaryImg?.naturalHeight || meta.naturalHeight || undefined,
+                            localFilePath: exported.localFilePath,
+                        };
+                    }
+
                     let blob: Blob | null = null;
                     if (storageKey) {
                         if (node.type === "image" || storageKey.startsWith("image:")) {
@@ -845,13 +924,14 @@ export function DesktopAgentBridge() {
                     const mimeType = blob.type || primaryImg?.mimeType || meta.mimeType || "application/octet-stream";
                     const bytesBase64 = await blobToBase64(blob);
                     const exported = await api.exportAgentMediaFile({
+                        ...(hasDiskCopy && storageKey ? { storageKey } : {}),
                         bytesBase64,
                         mimeType,
                         suggestedName: node.title || node.id,
                         outputDir: typeof args.outputDir === "string" ? args.outputDir : undefined,
                     });
 
-                    const includeImage = args.includeBase64Image !== false && mimeType.startsWith("image/") && blob.size <= 10 * 1024 * 1024;
+                    const includeBase64Block = includeImage && mimeType.startsWith("image/") && blob.size <= 10 * 1024 * 1024;
                     return {
                         nodeId: node.id,
                         kind: node.type,
@@ -861,7 +941,7 @@ export function DesktopAgentBridge() {
                         width: primaryImg?.naturalWidth || meta.naturalWidth || undefined,
                         height: primaryImg?.naturalHeight || meta.naturalHeight || undefined,
                         localFilePath: exported.localFilePath,
-                        ...(includeImage
+                        ...(includeBase64Block
                             ? {
                                   _mcpImageBlock: {
                                       type: "image",

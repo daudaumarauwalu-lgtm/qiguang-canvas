@@ -16,6 +16,7 @@ const MUTATING_TOOLS = new Set([
     "canvas_generate_video",
     "canvas_generate_audio",
     "canvas_generate_text",
+    "canvas_get_node_media",
     "canvas_apply_ops",
 ]);
 

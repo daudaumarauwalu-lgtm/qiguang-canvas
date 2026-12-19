@@ -1,4 +1,5 @@
-import { acquireMediaPreview, acquireMediaPreviewFrame, createLocalMediaPreview } from "@/services/media-preview-cache";
+import { acquireMediaPreview, acquireMediaPreviewFrame, createLocalMediaPreview, createLocalVideoPreviewFromUrl } from "@/services/media-preview-cache";
+import { getDesktopMediaProtocolUrl, isDesktopMediaAvailable } from "@/services/desktop-media-storage";
 import { type CanvasPreviewTier, type CanvasPreviewVariant, canvasImageTaskContentPath, canvasTaskPreviewDescriptorPath, canvasTaskVideoContentPath, isCanvasPendingUploadContent, resolveCanvasPreviewContent } from "@/services/canvas-media-preview-source";
 import { readCanvasMediaPreview, readCanvasTaskPreviewDescriptor } from "@/services/api/canvas-media-preview";
 import { restoreCanvasMissingImage } from "@/services/canvas-cloud-missing-media";
@@ -105,6 +106,19 @@ export function acquireCanvasMediaPreview(source: CanvasPreviewSource, signal: A
         readSignal.throwIfAborted();
         if (content) return readCanvasTaskPreviewWhenReady(content, variant, readSignal, allowOriginal);
         if (!source.storageKey) return null;
+        if (source.kind === "video" && isDesktopMediaAvailable()) {
+            const protocolUrl = await getDesktopMediaProtocolUrl(source.storageKey);
+            readSignal.throwIfAborted();
+            if (protocolUrl) {
+                try {
+                    const streamedPoster = await createLocalVideoPreviewFromUrl(protocolUrl, readSignal, side);
+                    if (streamedPoster) return streamedPoster;
+                } catch (error) {
+                    if (readSignal.aborted) throw error;
+                    // Fall through to Blob reader if protocol frame read fails
+                }
+            }
+        }
         return createLocalMediaPreview(source.kind, async localSignal => {
             const read = () => source.kind === "image" ? getImageBlob(source.storageKey!) : getMediaBlob(source.storageKey!);
             let blob = await read();

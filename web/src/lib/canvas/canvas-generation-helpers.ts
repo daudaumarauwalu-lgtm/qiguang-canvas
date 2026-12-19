@@ -4,7 +4,8 @@ import { resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { resolveMediaUrl } from "@/services/file-storage";
 import { parseCanvasUnresolvedCloudMediaReference } from "@/services/canvas-cloud-media-identity";
 import { imageMetadata, referenceUrl } from "@/lib/canvas/canvas-node-factory";
-import { imageAdjustmentParameterPatch, imageParameterPatch, resolveImageGenerationCount, type PlatformModelParameters } from "@/lib/platform-model-parameters";
+import { imageAdjustmentParameterPatch, imageParameterPatch, resolveImageGenerationCount, selectImageModelParameters, type PlatformModelParameters } from "@/lib/platform-model-parameters";
+import { resolveLocalImageModelParameters } from "@/lib/midjourney-local";
 import type { NodeGenerationInput } from "@/components/canvas/canvas-node-generation";
 import type { CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
 import type { CanvasImageAngleParams } from "@/components/canvas/canvas-node-angle-dialog";
@@ -448,8 +449,15 @@ export function mergeCanvasImageBatchSlots(existing: CanvasNodeImage[], slots: A
 }
 
 export function freezeCanvasImageGenerationConfig(config: AiConfig, model: PlatformModelParameters | undefined) {
-    const normalized = config.channelMode === "remote" ? { ...config, ...imageParameterPatch(model, config), ...imageAdjustmentParameterPatch(model, config) } : config;
-    return { ...normalized, count: String(resolveImageGenerationCount(model, normalized, config.channelMode === "remote")) };
+    const effectiveModel = model ?? (config.channelMode !== "remote" ? resolveLocalImageModelParameters(config, config.model) : undefined);
+    const normalized = effectiveModel
+        ? { ...config, ...imageParameterPatch(effectiveModel, config, config.channelMode !== "remote"), ...imageAdjustmentParameterPatch(effectiveModel, config) }
+        : config;
+    const baseCount = resolveImageGenerationCount(effectiveModel, normalized, config.channelMode === "remote");
+    const resultsPerInvocation = effectiveModel && config.channelMode !== "remote"
+        ? Math.max(1, selectImageModelParameters(effectiveModel, normalized).resultsPerInvocation || 1)
+        : 1;
+    return { ...normalized, count: String(baseCount * resultsPerInvocation) };
 }
 
 export function activeGenerationNodeIds(requests: Iterable<Pick<CanvasGenerationRequest, "targetNodeId" | "originNodeId" | "runningNodeId">>) {
@@ -650,8 +658,20 @@ export function sourceNodeReferenceImages(node: CanvasNodeData | null) {
     ];
 }
 
-export function isAudioFile(file: File) {
-    return file.type.startsWith("audio/") || /\.(mp3|wav)$/i.test(file.name);
+export function isAudioFile(file: Pick<File, "type" | "name">) {
+    return file.type.startsWith("audio/") || /\.(mp3|wav|m4a|flac|ogg|oga|opus|aac)$/i.test(file.name);
+}
+
+export function isVideoFile(file: Pick<File, "type" | "name">) {
+    return !isAudioFile(file) && (file.type.startsWith("video/") || (!file.type && /\.(mp4|webm|mov|mkv|avi|m4v|ogv)$/i.test(file.name)));
+}
+
+export function isImageFile(file: Pick<File, "type" | "name">) {
+    return !isAudioFile(file) && !isVideoFile(file) && (file.type.startsWith("image/") || (!file.type && /\.(png|jpe?g|webp|gif|bmp|avif|svg|tiff?|ico)$/i.test(file.name)));
+}
+
+export function isImportableCanvasMediaFile(file: Pick<File, "type" | "name">) {
+    return isImageFile(file) || isVideoFile(file) || isAudioFile(file);
 }
 
 export function buildAngleLabel(params: CanvasImageAngleParams) {

@@ -116,7 +116,7 @@ export async function importCanvasProjects(file: Blob, accept: {
                 const stored = asset.storageKey.startsWith("image:")
                     ? await storeImageBlob(typedBlob)
                     : await storeMediaBlob(typedBlob, { prefix: asset.storageKey.split(":", 1)[0] });
-                staging.add(stored.storageKey);
+                if (!stored.deduplicated) staging.add(stored.storageKey);
                 keys.set(asset.storageKey, stored.storageKey);
             }
             copies.push(remapBackupKeys(structuredClone(item.project), keys));
@@ -193,9 +193,9 @@ export function remapBackupKeys<T>(value: T, keys: Map<string, string>): T {
     const record = value as Record<string, unknown>;
     for (const [name, item] of Object.entries(record)) {
         if (name === "generationHistoryRecordId" || name === "generationHistoryDetachedIdentity") delete record[name];
-        else if (name === "storageKey" && typeof item === "string") record[name] = keys.get(item) || item;
+        else if ((name === "storageKey" || name === "sourceVideoStorageKey") && typeof item === "string") record[name] = keys.get(item) || item;
         else if (name === "references" && Array.isArray(item)) record[name] = item.map((reference) => typeof reference === "string" ? keys.get(reference) || reference : remapBackupKeys(reference, keys));
-        else if ((name === "content" || name === "dataUrl") && typeof item === "string" && /^\/api\//.test(item)) {
+        else if ((name === "content" || name === "dataUrl") && typeof item === "string" && (/^\/api\//.test(item) || /^(?:qiguang:|blob:)/i.test(item))) {
             if (name === "dataUrl") delete record[name];
             else record[name] = "";
         }
@@ -229,6 +229,10 @@ export async function exportCanvasNodes(nodes: CanvasNodeData[], fileName = i18n
                 const blob = await (await fetch(content)).blob();
                 return void zipFiles.push({ name: uniqueName(title, fileExtension(blob.type, storageKey)), data: blob });
             }
+            if (content) {
+                const blob = await readCanvasOriginal(undefined, { content }).catch(() => null);
+                if (blob?.size) return void zipFiles.push({ name: uniqueName(title, fileExtension(blob.type, storageKey)), data: blob });
+            }
             zipFiles.push({ name: uniqueName(title, "json"), data: JSON.stringify(node, null, 2) });
         }),
     );
@@ -237,11 +241,22 @@ export async function exportCanvasNodes(nodes: CanvasNodeData[], fileName = i18n
     saveAs(zip, `${safeFileName(fileName)}.zip`);
 }
 
-function collectStorageKeys(value: unknown, keys = new Set<string>()) {
-    if (!value || typeof value !== "object") return [...keys];
+function collectStorageKeysInto(value: unknown, keys: Set<string>) {
+    if (!value || typeof value !== "object") return;
     if ("storageKey" in value && typeof value.storageKey === "string" && value.storageKey.includes(":")) keys.add(value.storageKey);
+    if ("sourceVideoStorageKey" in value && typeof value.sourceVideoStorageKey === "string" && value.sourceVideoStorageKey.includes(":")) keys.add(value.sourceVideoStorageKey);
     if ("references" in value && Array.isArray(value.references)) value.references.forEach((item) => { if (typeof item === "string" && /^(image|video|audio|file):/.test(item)) keys.add(item); });
-    Object.values(value).forEach((item) => (Array.isArray(item) ? item.forEach((child) => collectStorageKeys(child, keys)) : collectStorageKeys(item, keys)));
+    for (const item of Object.values(value)) {
+        if (Array.isArray(item)) {
+            for (const child of item) collectStorageKeysInto(child, keys);
+        } else {
+            collectStorageKeysInto(item, keys);
+        }
+    }
+}
+
+function collectStorageKeys(value: unknown, keys = new Set<string>()) {
+    collectStorageKeysInto(value, keys);
     return [...keys];
 }
 

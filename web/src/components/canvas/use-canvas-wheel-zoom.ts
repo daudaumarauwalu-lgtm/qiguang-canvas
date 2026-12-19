@@ -20,6 +20,20 @@ export function useCanvasWheelZoom(
         const container = containerRef.current;
         if (!container) return;
 
+        let rafId: number | null = null;
+        let pendingViewport: ViewportTransform | null = null;
+        const scheduleViewportCommit = (next: ViewportTransform) => {
+            latest.current.viewport = next;
+            pendingViewport = next;
+            if (rafId !== null) return;
+            rafId = requestAnimationFrame(() => {
+                rafId = null;
+                const target = pendingViewport;
+                pendingViewport = null;
+                if (target) latest.current.onViewportChange(target);
+            });
+        };
+
         const zoom = (event: WheelEvent) => {
             event.preventDefault();
             latest.current.onZoomActivity?.();
@@ -27,8 +41,7 @@ export function useCanvasWheelZoom(
             // Wheel deltas can use pixels, lines, or pages. Keep the same zoom speed across devices.
             const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
             const next = zoomCanvasAtPoint(latest.current.viewport, { x: event.clientX - rect.left, y: event.clientY - rect.top }, event.deltaY * unit, latest.current.minScale);
-            latest.current.viewport = next;
-            latest.current.onViewportChange(next);
+            scheduleViewportCommit(next);
         };
 
         const handleControlWheel = (event: WheelEvent) => {
@@ -48,13 +61,13 @@ export function useCanvasWheelZoom(
             event.preventDefault();
             const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? container.getBoundingClientRect().height : 1;
             const next = { ...latest.current.viewport, x: latest.current.viewport.x - event.deltaX * unit, y: latest.current.viewport.y - event.deltaY * unit };
-            latest.current.viewport = next;
-            latest.current.onViewportChange(next);
+            scheduleViewportCommit(next);
         };
 
         document.addEventListener("wheel", handleControlWheel, { capture: true, passive: false });
         container.addEventListener("wheel", handleCanvasWheel, { passive: false });
         return () => {
+            if (rafId !== null) cancelAnimationFrame(rafId);
             document.removeEventListener("wheel", handleControlWheel, true);
             container.removeEventListener("wheel", handleCanvasWheel);
         };

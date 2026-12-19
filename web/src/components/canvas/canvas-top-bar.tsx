@@ -4,7 +4,7 @@ import { canvasSaveFailureMessage } from "@/lib/canvas/canvas-save-diagnostic";
 import { APP_LAYERS } from "@/lib/app-layers";
 import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { Download, FileClock, History, Home, Images, Menu, PanelLeftClose, PanelLeftOpen, Plus, Redo2, Settings, Trash2, Undo2, Upload } from "lucide-react";
+import { Download, FileClock, History, Home, Images, Menu, PanelLeftClose, PanelLeftOpen, Plus, Redo2, Save, Settings, Trash2, Undo2, Upload } from "lucide-react";
 import { Dropdown, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
@@ -41,6 +41,7 @@ export function CanvasTopBar({
     onRedo,
     cloudState,
     cloudBlockedReason,
+    isManualSaving,
     onRetrySave,
     mobileOpen,
     onMobileOpenChange,
@@ -67,6 +68,7 @@ export function CanvasTopBar({
     onRedo: () => void;
     cloudState: CanvasCloudSyncState;
     cloudBlockedReason?: CanvasCloudSyncBlockedReason;
+    isManualSaving?: boolean;
     onRetrySave: () => Promise<void>;
     mobileOpen?: boolean;
     onMobileOpenChange?: (open: boolean) => void;
@@ -137,6 +139,7 @@ export function CanvasTopBar({
                                     { key: "new", icon: <Plus className="size-4" />, label: t("canvas.create"), onClick: onCreateProject },
                                     { key: "delete", danger: true, icon: <Trash2 className="size-4" />, label: t("canvas.deleteCurrent"), onClick: onDeleteProject },
                                     { type: "divider" },
+                                    { key: "save", icon: <Save className="size-4" />, label: <MenuLabel text="立即保存" shortcut="⌘ S" />, onClick: () => void onRetrySave() },
                                     { key: "import", icon: <Upload className="size-4" />, label: t("canvas.importAsset"), onClick: onImportImage },
                                     { key: "export", icon: <Download className="size-4" />, label: t("canvas.exportCurrent"), onClick: onExportProject },
                                     { key: "settings", icon: <Settings className="size-4" />, label: "模型与软件设置", onClick: () => useSettingsDialogStore.getState().open({ category: "models", projectId }) },
@@ -179,7 +182,7 @@ export function CanvasTopBar({
                                 {title}
                             </button>
                         )}
-                        <CanvasSaveStatus key={projectId} projectId={projectId} cloudState={cloudState} blockedReason={cloudBlockedReason} onRetrySave={onRetrySave} />
+                        <CanvasSaveStatus key={projectId} projectId={projectId} cloudState={cloudState} blockedReason={cloudBlockedReason} isManualSaving={isManualSaving} onRetrySave={onRetrySave} />
                     </div>
                 </div>
                 <div
@@ -195,22 +198,40 @@ export function CanvasTopBar({
 
 // Subscribe only to save identity/status. Moving a node must not rerender this
 // panel. Services still own all writes and retry internals.
-const CanvasSaveStatus = memo(function CanvasSaveStatus({ projectId, cloudState, blockedReason, onRetrySave }: {
+const CanvasSaveStatus = memo(function CanvasSaveStatus({ projectId, cloudState, blockedReason, isManualSaving, onRetrySave }: {
     projectId: string; cloudState: CanvasCloudSyncState; blockedReason?: CanvasCloudSyncBlockedReason;
+    isManualSaving?: boolean;
     onRetrySave: () => Promise<void>;
 }) {
-    const { t } = useTranslation();
     const localSaveError = useCanvasLocalSaveStatus((state) => state.error);
     const conflict = useCanvasLocalSaveStatus((state) => state.conflicts[projectId]);
+    const localSavePending = useCanvasLocalSaveStatus((state) => Boolean(state.pendingProjects[projectId] || state.savingProjects[projectId]));
+    const lastSavedAt = useCanvasLocalSaveStatus((state) => state.lastSavedAt[projectId]);
+    const isSaving = Boolean(localSavePending || isManualSaving);
+    const label = localSaveError ? "本地保存异常" : isSaving ? "正在保存…" : "已自动保存";
     return (
-        <CanvasSyncStatus
-            label={localSaveError ? "本地保存异常" : "本地自动保存"}
-            cloudState={localSaveError ? "blocked" : "synced"}
-            localSaveError={localSaveError}
-            documentConfirmed={!localSaveError}
-            activeConflict={Boolean(conflict)}
-            onRetrySave={onRetrySave}
-        />
+        <>
+            <CanvasSyncStatus
+                label={label}
+                cloudState={localSaveError ? "blocked" : isSaving ? "syncing" : "synced"}
+                localSaveError={localSaveError}
+                documentConfirmed={!localSaveError && !isSaving}
+                activeConflict={Boolean(conflict)}
+                lastSavedAt={lastSavedAt}
+                onRetrySave={onRetrySave}
+            />
+            <Tooltip title="立即保存到本地 (Ctrl+S)">
+                <button
+                    type="button"
+                    disabled={isManualSaving}
+                    onClick={() => void onRetrySave()}
+                    aria-label="立即保存到本地"
+                    className="grid size-6 shrink-0 place-items-center rounded-full opacity-70 transition hover:bg-black/5 hover:opacity-100 disabled:opacity-40 dark:hover:bg-white/10"
+                >
+                    <Save className="size-3.5" />
+                </button>
+            </Tooltip>
+        </>
     );
 });
 

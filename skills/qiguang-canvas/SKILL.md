@@ -26,7 +26,19 @@ description: Use when the user wants an AI Agent to inspect, create, connect, au
    - 若希望等待异步出图/视频轮询结束，可传 `waitForCompletion: true`；或先提交后再用 `generation_get_status` 轮询节点状态。
    - 任务完成后，调用 `canvas_get_node_media` 将节点成品原件保存到本地文件夹并获取 `localFilePath`（图片还可直接带回图片内容供你查看和向用户展示）。
 
-## 二、排版与操作注意事项
+## 二、视频生成与「视频编辑」模式规范（重要）
+
+调用 `canvas_generate_video` 或在 `canvas_create_workflow` 中创建视频节点前，**务必先查看 `list_models` 返回的 `videoCapabilities` 字段**：
+- `videoCapabilities.modes`：当前模型可用模式（`frames` 首尾帧、`reference` 全能参考、`video_edit` 视频编辑）。
+- `videoCapabilities.supportsVideoEdit`：为 `true` 时才可传 `videoMode: "video_edit"`，且必须通过 `referenceNodeIds` 传入至少一个视频节点。
+- `videoCapabilities.resolutions` / `videoEditResolutions`：当前模型及编辑模式下实际支持的清晰度（例如 `480`、`720`、`1080`、`4k` 或 `adaptive`）。
+- `videoCapabilities.supportsAdaptiveRatio`：为 `true` 时才可传 `aspectRatio: "adaptive"`；若 `videoEditLocksAdaptiveRatio` 为 `true`，使用 `video_edit` 模式时会自动锁定自适应比例。
+
+**内置视频模型支持情况速查：**
+- **支持「视频编辑 (`video_edit`)」**：`seedance2.5-A`（编辑仅 480p/720p，比例自适应）、`seedance2.5-flash-A`（编辑 480p/720p，不支持自适应比例）、`seedance2.0-A`（编辑仅 480p/720p，比例自适应）。
+- **不支持「视频编辑」**：`seedance2.0-fast-A`、`seedance2.0-mini-A`、`happywan`、`happywan-nv`、`happywan-fixed-nv`（这些模型仅支持 `frames` / `reference`，且均不支持自适应比例；`happywan` 系列最高 1080p）。
+
+## 三、排版与操作注意事项
 
 - 不要重复创建相同节点；修改已有卡片文字/提示词请用 `canvas_update_nodes`。
 - 建立参考生图或图生视频时，确保上游素材节点和生成节点之间存在连线（`referenceNodeIds` 或 `fromKeys` 会自动帮你连线并写入引用标记）。

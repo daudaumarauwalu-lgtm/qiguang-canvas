@@ -3,10 +3,11 @@ import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import type { ImageCropRect, ImageSplitParams, ImageUpscaleParams } from "@/lib/canvas/canvas-image-data";
 import type { createCanvasDocumentEditor } from "@/lib/canvas/canvas-document-editor";
 import { imageMetadata } from "@/lib/canvas/canvas-node-factory";
+import { fitCanvasNodeToMedia } from "@/lib/canvas/canvas-node-size";
 import { canvasNodeHistoryKey } from "@/lib/canvas/canvas-node-history";
 import type { AnnotationExport } from "@/lib/canvas/image-annotation";
 import type { LocalImageTransform } from "@/lib/canvas/canvas-local-image-result";
-import { prepareCanvasImageEdit, startCanvasLocalImageResult } from "@/services/canvas-local-image-results";
+import { openCanvasImageEditContext, prepareCanvasImageEdit, startCanvasLocalImageResult } from "@/services/canvas-local-image-results";
 import type { CanvasNodeData } from "@/types/canvas";
 
 export type ImageToolRequest =
@@ -61,21 +62,48 @@ export function createCanvasLocalImageTools(runtime: Runtime) {
             const key = JSON.stringify([originalSource.metadata?.storageKey || originalSource.metadata?.content, request.kind, request.kind === "annotate" ? request.params.revision : request.params]);
             const previous = incomplete.get(batchId), batch = previous?.key === key ? previous : { key, pieces: new Map<number, SavedPiece>() };
             incomplete.set(batchId, batch);
-            for (const [index, piece] of transforms(request).entries()) {
-                assertActive();
-                if (batch.pieces.has(index)) continue;
-                const id = nanoid();
-                const title = request.kind === "split" ? `${source.title || "图片"} · ${piece.row + 1}行${piece.column + 1}列` : request.kind === "crop" ? "裁剪图片" : request.kind === "upscale" ? "放大图片" : "标注图片";
-                const { image, historyId } = await prepareCanvasImageEdit(originalSource, runtime.scope, piece.transform,
-                    { source: "canvas-local-image", canvasNodeId: canvasNodeHistoryKey(runtime.projectId, id), title }, controller.signal);
-                batch.pieces.set(index, { ...piece, node: { ...NODE_DEFAULT_SIZE.image, id, type: "image", title, position: { x: 0, y: 0 },
-                    metadata: { ...imageMetadata(image), generationHistoryRecordId: historyId, prompt: source.metadata?.prompt } } });
+            const allPieces = transforms(request);
+            const sharedEditContext = allPieces.length > 1
+                ? await openCanvasImageEditContext(originalSource, runtime.scope, controller.signal)
+                : undefined;
+            try {
+                for (const [index, piece] of allPieces.entries()) {
+                    assertActive();
+                    if (batch.pieces.has(index)) continue;
+                    const id = nanoid();
+                    const title = request.kind === "split" ? `${source.title || "图片"} · ${piece.row + 1}行${piece.column + 1}列` : request.kind === "crop" ? "裁剪图片" : request.kind === "upscale" ? "放大图片" : "标注图片";
+                    const { image, historyId } = await prepareCanvasImageEdit(originalSource, runtime.scope, piece.transform,
+                        { source: "canvas-local-image", canvasNodeId: canvasNodeHistoryKey(runtime.projectId, id), title }, controller.signal, sharedEditContext);
+                    const fitted = fitCanvasNodeToMedia({ ...NODE_DEFAULT_SIZE.image, position: { x: 0, y: 0 } }, image.width, image.height);
+                    batch.pieces.set(index, { ...piece, node: { width: fitted.width, height: fitted.height, id, type: "image", title, position: { x: 0, y: 0 },
+                        metadata: { ...imageMetadata(image), generationHistoryRecordId: historyId, prompt: source.metadata?.prompt } } });
+                }
+            } finally {
+                sharedEditContext?.release();
             }
             await runtime.waitForCommit?.(controller.signal);
             assertActive();
             const current = validSource()!;
+            const colWidths = new Map<number, number>();
+            const rowHeights = new Map<number, number>();
+            for (const { node, row, column } of batch.pieces.values()) {
+                colWidths.set(column, Math.max(colWidths.get(column) || 0, node.width));
+                rowHeights.set(row, Math.max(rowHeights.get(row) || 0, node.height));
+            }
+            const colOffsets = new Map<number, number>();
+            let curX = 0;
+            for (const col of [...colWidths.keys()].sort((a, b) => a - b)) {
+                colOffsets.set(col, curX);
+                curX += colWidths.get(col)! + 16;
+            }
+            const rowOffsets = new Map<number, number>();
+            let curY = 0;
+            for (const row of [...rowHeights.keys()].sort((a, b) => a - b)) {
+                rowOffsets.set(row, curY);
+                curY += rowHeights.get(row)! + 16;
+            }
             const children = [...batch.pieces.values()].map(({ node, row, column }) => ({ ...node,
-                position: { x: current.position.x + current.width + 96 + column * (node.width + 16), y: current.position.y + row * (node.height + 16) } }));
+                position: { x: current.position.x + current.width + 96 + (colOffsets.get(column) || 0), y: current.position.y + (rowOffsets.get(row) || 0) } }));
             runtime.editor.command(() => {
                 assertActive();
                 runtime.editor.update("nodes", nodes => [...nodes, ...children]);

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { acquireMediaDisplayUrl } from "@/services/file-storage";
+import { withLocalProxy } from "@/stores/use-config-store";
 import { acquireMediaPreviewDecoder, acquireMediaPreviewFrame } from "@/services/media-preview-cache";
 import { canvasMediaPreviewCacheKey, readCanvasTaskPreviewWhenReady } from "@/services/canvas-media-preview";
 import { type CanvasPreviewTier, canvasTaskNativeDisplayPath, canvasTaskVideoContentPath, resolveCanvasPreviewContent } from "@/services/canvas-media-preview-source";
@@ -23,11 +24,15 @@ async function readFirstFrame(storageKey: string | undefined, src: string, signa
     let video: HTMLVideoElement | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-        const handle = await acquireMediaDisplayUrl(storageKey, src);
+        const proxiedFallback = !storageKey && src && /^https?:\/\//i.test(src) ? withLocalProxy(src) : src;
+        const handle = await acquireMediaDisplayUrl(storageKey, proxiedFallback);
         releaseUrl = handle.release;
         signal.throwIfAborted();
         if (!handle.url) throw new Error("视频封面暂时无法读取");
         video = document.createElement("video");
+        if (!storageKey && /^https?:\/\//i.test(handle.url)) {
+            video.crossOrigin = "anonymous";
+        }
         video.muted = true;
         video.playsInline = true;
         // Request decoded pixels, not metadata alone. The shared decoder is
@@ -146,7 +151,7 @@ export function CanvasVideoPoster({ storageKey, previewKey, resultIdentity, src,
         // a newly restored device needs an image decode, never video decode.
         const acquire = acquireMediaPreviewFrame(cacheKey, async readSignal => {
             const content = await resolveCanvasPreviewContent({ storageKey, fallback: src, kind: "video", scope }, readSignal);
-            return taskOriginal ? localFrame(readSignal) : content ? readCanvasMediaPreview(content, variant, readSignal) : storageKey ? localFrame(readSignal) : null;
+            return taskOriginal ? localFrame(readSignal) : content ? readCanvasMediaPreview(content, variant, readSignal) : (storageKey || src) ? localFrame(readSignal) : null;
         }, signal);
         void acquire
             .then((handle) => {

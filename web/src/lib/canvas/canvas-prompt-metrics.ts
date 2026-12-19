@@ -82,8 +82,12 @@ function buildMidjourneyImaginePrompt(sourcePrompt: string, input: PromptMetricI
         Number(input.referenceImageCount) > 0
             ? `--iw ${normalizeControlValue(parameters.midjourneyImageWeight, MIDJOURNEY_CONTROLS.midjourneyImageWeight)}`
             : "",
-        version ? `--v ${version}` : "",
-        String(input.resolutionLabel || "").trim().toUpperCase() === "2K" ? "--hd" : "",
+        version
+            ? version.startsWith("niji-")
+                ? `--niji ${version.slice(5)}`
+                : `--v ${version}`
+            : "",
+        String(input.resolutionLabel || "").trim().toUpperCase() === "2K" && supportsMidjourneyHd(version) ? "--hd" : "",
     ].filter(Boolean);
     return [cleanPrompt, ...suffixes].filter(Boolean).join(" ");
 }
@@ -93,7 +97,7 @@ function stripManagedMidjourneyParameters(prompt: string, replaceVersion: boolea
         .replace(/(?:^|\s)--(?:ar|aspect|s|stylize|w|weird|c|chaos|iw)\s+(?:"[^"]*"|'[^']*'|\S+)/gi, " ")
         .replace(/(?:^|\s)--(?:fast|relax|turbo|hd|sd)(?=\s|$)/gi, " ");
     return (replaceVersion
-        ? withoutCommonParameters.replace(/(?:^|\s)--(?:v|version)\s+(?:"[^"]*"|'[^']*'|\S+)/gi, " ")
+        ? withoutCommonParameters.replace(/(?:^|\s)--(?:v|version|niji)\s+(?:"[^"]*"|'[^']*'|\S+)/gi, " ")
         : withoutCommonParameters)
         .replace(/\s+/g, " ")
         .trim();
@@ -111,9 +115,22 @@ function normalizeControlValue(
     return Number(clamped.toFixed(decimals));
 }
 
+function supportsMidjourneyHd(version: string): boolean {
+    if (!version) return false;
+    if (version.startsWith("niji-")) {
+        const major = Number.parseFloat(version.slice(5));
+        return Number.isFinite(major) && major >= 8;
+    }
+    const major = Number.parseFloat(version);
+    return Number.isFinite(major) && major >= 8;
+}
+
 function normalizeVersion(value: unknown) {
     const version = typeof value === "string" || typeof value === "number" ? String(value).trim() : "";
-    return /^\d+(?:\.\d+)?$/.test(version) ? version : "";
+    if (/^\d+(?:\.\d+)?$/.test(version)) return version;
+    const nijiMatch = /^niji[-_\s]*(\d+(?:\.\d+)?)$/i.exec(version);
+    if (nijiMatch) return `niji-${nijiMatch[1]}`;
+    return "";
 }
 
 export function normalizeMidjourneyPersonalization(value: unknown): string | null {

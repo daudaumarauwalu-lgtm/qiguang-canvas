@@ -26,7 +26,9 @@ import { useAssetStore } from "@/stores/use-asset-store";
 import { useGenerationHistoryStore } from "@/stores/use-generation-history-store";
 import type { GenerationHistoryRecord } from "@/types/generation-history";
 import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
-import { generationConfigProblem, boolConfig, useConfigStore, type AiConfig } from "@/stores/use-config-store";
+import { generationConfigProblem, boolConfig, resolveModelChannel, useConfigStore, type AiConfig } from "@/stores/use-config-store";
+import { isQiguangOfficialChannel } from "@/lib/qiguang-relay-preset";
+import { scheduleQiguangBalanceRefresh } from "@/stores/use-qiguang-balance-store";
 import type { ReferenceImage } from "@/types/image";
 import i18n from "@/i18n";
 
@@ -67,9 +69,46 @@ type GenerationLog = {
     error?: string;
 };
 
+import { mirrorDesktopStateJson, readDesktopStateJson } from "@/services/desktop-state-mirror";
+
 type GenerationLogConfig = Pick<AiConfig, "model" | "videoModel" | "size" | "vquality" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode" | "videoVariantId" | "videoAspectRatio">;
 
-const logStore = localforage.createInstance({ name: canvasDatabaseName(), storeName: "video_generation_logs" });
+const rawLogStore = localforage.createInstance({ name: canvasDatabaseName(), storeName: "video_generation_logs" });
+const mirrorAllVideoLogs = async () => {
+    const all: Record<string, unknown> = {};
+    await rawLogStore.iterate((val, key) => {
+        all[key] = val;
+    });
+    void mirrorDesktopStateJson("video-workbench-logs", all);
+};
+const logStore = {
+    setItem: async <T,>(k: string, v: T) => {
+        const res = await rawLogStore.setItem(k, v);
+        void mirrorAllVideoLogs();
+        return res;
+    },
+    removeItem: async (k: string) => {
+        await rawLogStore.removeItem(k);
+        void mirrorAllVideoLogs();
+    },
+    iterate: async <T, U>(cb: (value: T, key: string, iterationNumber: number) => U) => {
+        let count = 0;
+        await rawLogStore.iterate<T, U>((value, key, num) => {
+            count += 1;
+            return cb(value, key, num);
+        });
+        if (count === 0) {
+            const disk = await readDesktopStateJson<Record<string, T>>("video-workbench-logs");
+            if (disk && typeof disk === "object") {
+                let idx = 0;
+                for (const [key, value] of Object.entries(disk)) {
+                    await rawLogStore.setItem(key, value);
+                    cb(value, key, ++idx);
+                }
+            }
+        }
+    },
+};
 
 export default function VideoPage() {
     const { message } = App.useApp();
@@ -292,18 +331,44 @@ export default function VideoPage() {
         }
     };
 
+    const pollAbortControllersRef = useRef(new Set<AbortController>());
+    useEffect(() => {
+        const controllers = pollAbortControllersRef.current;
+        return () => {
+            for (const controller of controllers) controller.abort();
+            controllers.clear();
+        };
+    }, []);
+
     const pollGenerationLog = async (log: GenerationLog, configOverride?: AiConfig, agentTaskId?: string) => {
         if (!log.task || activeLogIdsRef.current.has(log.id)) return;
         activeLogIdsRef.current.add(log.id);
+        const controller = new AbortController();
+        pollAbortControllersRef.current.add(controller);
         setRunning(true);
         setStartedAt((value) => value || performance.now());
         setResults((value) => (value.length ? value : [{ id: log.id, status: "pending" }]));
         const taskConfig = buildVideoConfig({ ...effectiveConfig, ...log.config }, log.task.model || log.model);
+        const activeConfig = configOverride || taskConfig;
+        const isQiguang = isQiguangOfficialChannel(resolveModelChannel(activeConfig, log.task.model || log.model));
         try {
-            for (let attempt = 0; attempt < 120; attempt += 1) {
-                const state = await pollVideoGenerationTask(configOverride || taskConfig, log.task);
+            let consecutiveErrors = 0;
+            for (let attempt = 0; attempt < 360; attempt += 1) {
+                if (controller.signal.aborted) return;
+                let state;
+                try {
+                    state = await pollVideoGenerationTask(activeConfig, log.task, { signal: controller.signal });
+                    consecutiveErrors = 0;
+                } catch (pollErr) {
+                    if (controller.signal.aborted) return;
+                    consecutiveErrors += 1;
+                    if (consecutiveErrors >= 4 || attempt >= 359) throw pollErr;
+                    await delay(2500 * consecutiveErrors);
+                    continue;
+                }
+                if (controller.signal.aborted) return;
                 if (state.status === "completed") {
-                    const stored = await storeGeneratedVideo(state.result);
+                    const stored = await storeGeneratedVideo(state.result, { signal: controller.signal });
                     const nextVideo: GeneratedVideo = {
                         id: nanoid(),
                         url: stored.url,
@@ -318,20 +383,23 @@ export default function VideoPage() {
                     if (agentTaskId) updateAgentTask(agentTaskId, { status: "succeeded", successCount: 1, failCount: 0, error: undefined });
                     await recordDurableOutput({ status: "success", kind: "video", origin: "ai", source: "video-studio", title: log.title, prompt: log.prompt, model: log.model, storageKey: nextVideo.storageKey, fallbackUrl: nextVideo.url, width: nextVideo.width, height: nextVideo.height, bytes: nextVideo.bytes, mimeType: nextVideo.mimeType, durationMs: nextVideo.durationMs });
                     await logStore.removeItem(log.id);
+                    if (isQiguang) scheduleQiguangBalanceRefresh();
                     state.result.error ? message.warning(state.result.error) : message.success(t("videoWorkbench.generated"));
                     return;
                 }
                 if (state.status === "failed") throw new Error(state.error);
-                if (attempt === 119) throw new Error(t("videoWorkbench.timeout"));
+                if (attempt === 359) throw new Error(t("videoWorkbench.timeout"));
                 await delay(2500);
             }
         } catch (error) {
+            if (controller.signal.aborted) return;
             const errorMessage = error instanceof Error ? error.message : t("workbench.generationFailed");
             setResults([{ id: log.id, status: "failed", error: errorMessage }]);
             if (agentTaskId) updateAgentTask(agentTaskId, { status: "failed", successCount: 0, failCount: 1, error: errorMessage });
             await logStore.removeItem(log.id);
             message.error(errorMessage);
         } finally {
+            pollAbortControllersRef.current.delete(controller);
             activeLogIdsRef.current.delete(log.id);
             if (!activeLogIdsRef.current.size) {
                 setRunning(false);

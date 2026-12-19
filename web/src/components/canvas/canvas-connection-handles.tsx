@@ -1,5 +1,5 @@
 import { APP_LAYERS } from "@/lib/app-layers";
-import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Plus } from "lucide-react";
 import { CanvasPanningContext } from "./canvas-viewport-context";
 
@@ -43,7 +43,7 @@ function visualTarget(x: number, y: number, visible: boolean): ConnectionHandleV
     return { x, y, opacity: visible ? 1 : 0, scale: visible ? 1 : HIDDEN_SCALE };
 }
 
-export function CanvasConnectionHandles({ nodes, viewport, containerRef, connectingHandle, referenceSelectionActive = false, interactionActive = false, selectedNodeIds, onConnectStart }: CanvasConnectionHandlesProps) {
+export const CanvasConnectionHandles = memo(function CanvasConnectionHandles({ nodes, viewport, containerRef, connectingHandle, referenceSelectionActive = false, interactionActive = false, selectedNodeIds, onConnectStart }: CanvasConnectionHandlesProps) {
     const suspended = useContext(CanvasPanningContext) || interactionActive;
     const suspendedRef = useRef(suspended);
     suspendedRef.current = suspended;
@@ -277,7 +277,7 @@ export function CanvasConnectionHandles({ nodes, viewport, containerRef, connect
                     }}
                     type="button"
                     tabIndex={-1}
-                    className="pointer-events-none absolute left-0 top-0 flex cursor-crosshair items-center justify-center border-0 bg-transparent p-0 will-change-transform focus-visible:outline-none"
+                    className="pointer-events-none absolute left-0 top-0 flex cursor-crosshair items-center justify-center border-0 bg-transparent p-0 focus-visible:outline-none"
                     style={{ width: CONNECTION_HANDLE_GEOMETRY.hitWidth, height: CONNECTION_HANDLE_GEOMETRY.hitHeight, transformOrigin: "top left", borderRadius: "50%", opacity: 0, touchAction: "none", "--canvas-connection-handle-scale": HIDDEN_SCALE } as React.CSSProperties}
                     aria-label={handle.handleType === "source" ? `从“${handle.nodeTitle}”创建连线` : `连接到“${handle.nodeTitle}”`}
                     onPointerDown={(event) => {
@@ -301,7 +301,7 @@ export function CanvasConnectionHandles({ nodes, viewport, containerRef, connect
                     }}
                 >
                     <span
-                        className="flex items-center justify-center rounded-full border-2 shadow-[0_4px_14px_rgba(0,0,0,.16)] backdrop-blur-sm will-change-transform"
+                        className="flex items-center justify-center rounded-full border-2 shadow-[0_4px_14px_rgba(0,0,0,.16)]"
                         style={{
                             width: CONNECTION_HANDLE_GEOMETRY.visualDiameter,
                             height: CONNECTION_HANDLE_GEOMETRY.visualDiameter,
@@ -317,4 +317,4 @@ export function CanvasConnectionHandles({ nodes, viewport, containerRef, connect
             ))}
         </div>
     );
-}
+});

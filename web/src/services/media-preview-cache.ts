@@ -219,31 +219,79 @@ async function imagePreview(blob: Blob, signal: AbortSignal, side: number) {
     } finally { bitmap.close(); }
 }
 
-async function videoPreview(blob: Blob, signal: AbortSignal, side: number): Promise<Blob | null> {
-    const url = URL.createObjectURL(blob);
+async function extractVideoFrameFromSrc(src: string, signal: AbortSignal, side: number): Promise<Blob | null> {
     const video = document.createElement("video");
     try {
         video.muted = true;
-        video.preload = "auto";
+        video.playsInline = true;
+        video.preload = "metadata";
         await new Promise<void>((resolve, reject) => {
-            const cleanup = () => { clearTimeout(timer); signal.removeEventListener("abort", abort); video.onloadeddata = null; video.onseeked = null; video.onerror = null; };
-            const finish = (error?: unknown) => { cleanup(); error ? reject(error) : resolve(); };
+            let settled = false;
+            const cleanup = () => {
+                clearTimeout(timer);
+                signal.removeEventListener("abort", abort);
+                video.onloadedmetadata = null;
+                video.onloadeddata = null;
+                video.onseeked = null;
+                video.onerror = null;
+            };
+            const finish = (error?: unknown) => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                error ? reject(error) : resolve();
+            };
             const abort = () => finish(signal.reason || new DOMException("Aborted", "AbortError"));
-            const timer = setTimeout(() => finish(new Error("封面读取超时")), 10_000);
-            video.onloadeddata = () => { video.currentTime = 0; };
+            const timer = setTimeout(() => finish(new Error("封面读取超时")), 12_000);
+            const seekOrFinish = () => {
+                if (video.videoWidth > 0 && video.videoHeight > 0 && video.readyState >= 2) {
+                    finish();
+                    return;
+                }
+                try {
+                    video.currentTime = 0.001;
+                } catch {
+                    // Wait for loadeddata
+                }
+            };
+            video.onloadedmetadata = seekOrFinish;
+            video.onloadeddata = () => {
+                if (video.videoWidth > 0 && video.videoHeight > 0) finish();
+                else video.currentTime = 0;
+            };
             video.onseeked = () => finish();
             video.onerror = () => finish(new Error("封面暂时无法读取"));
             signal.addEventListener("abort", abort, { once: true });
             if (signal.aborted) return abort();
-            video.src = url;
+            video.src = src;
         });
         signal.throwIfAborted();
+        if (!video.videoWidth || !video.videoHeight) return null;
         const ratio = Math.min(1, side / Math.max(video.videoWidth, video.videoHeight));
         const canvas = new OffscreenCanvas(Math.max(1, Math.round(video.videoWidth * ratio)), Math.max(1, Math.round(video.videoHeight * ratio)));
         canvas.getContext("2d", { willReadFrequently: true })!.drawImage(video, 0, 0, canvas.width, canvas.height);
         return await canvas.convertToBlob({ type: "image/webp", quality: 0.8 });
     } finally {
-        video.pause(); video.removeAttribute("src"); video.load(); URL.revokeObjectURL(url);
+        video.pause(); video.removeAttribute("src"); video.load();
+    }
+}
+
+async function videoPreview(blob: Blob, signal: AbortSignal, side: number): Promise<Blob | null> {
+    const url = URL.createObjectURL(blob);
+    try {
+        return await extractVideoFrameFromSrc(url, signal, side);
+    } finally {
+        URL.revokeObjectURL(url);
+    }
+}
+
+/** Stream frame 0 directly from a Range-capable desktop URL (e.g. qiguang://media/...) without loading the full video into RAM. */
+export async function createLocalVideoPreviewFromUrl(url: string, signal: AbortSignal, side = PREVIEW_SIDE): Promise<Blob | null> {
+    const release = await acquireMediaPreviewDecoder(signal);
+    try {
+        return await extractVideoFrameFromSrc(url, signal, side);
+    } finally {
+        release();
     }
 }
 

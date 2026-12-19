@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Checkbox, Empty, Input, Space, Tag, Tooltip } from "antd";
+import { App, Button, Empty, Input, Space, Tag, Tooltip } from "antd";
+import copy from "copy-to-clipboard";
 import { ExternalLink, RefreshCw, Search, Sparkles } from "lucide-react";
 
 import type { ChannelModel, ModelCapability, ModelChannel } from "@/lib/channel-config-manifest";
@@ -9,9 +10,16 @@ import {
     QIGUANG_CHANNEL_ID,
     QIGUANG_RELAY_MODELS_URL,
 } from "@/lib/qiguang-relay-preset";
+import { useQiguangBalanceStore } from "@/stores/use-qiguang-balance-store";
+import { ModelBrandIcon } from "@/components/model-brand-icon";
+import { ModelSelectionOrderBox } from "@/components/settings/model-selection-order-box";
 import {
     channelModelKey,
+    encodeChannelModel,
+    getModelSelectionOrderMap,
     isModelSelectedForCanvas,
+    setChannelModelsSelection,
+    toggleChannelModelSelection,
     useConfigStore,
     withLocalProxy,
 } from "@/stores/use-config-store";
@@ -77,7 +85,13 @@ export function QiguangRelayPanel() {
             try {
                 const latestChannel =
                     useConfigStore.getState().config.channels.find((ch) => ch.id === QIGUANG_CHANNEL_ID) || channel;
-                const result = await fetchQiguangModelSquare(latestChannel.baseUrl, latestChannel.models, withLocalProxy);
+                const result = await fetchQiguangModelSquare(
+                    latestChannel.baseUrl,
+                    () => useConfigStore.getState().config.channels.find((ch) => ch.id === QIGUANG_CHANNEL_ID)?.models || latestChannel.models,
+                    withLocalProxy,
+                    { force: manual },
+                );
+                useQiguangBalanceStore.getState().setRechargeWechat(result.rechargeWechat);
                 commitChannelPatch({ models: result.models });
                 setSyncHint(`已同步 · 共 ${result.models.length} 个模型`);
                 if (manual) {
@@ -102,22 +116,49 @@ export function QiguangRelayPanel() {
         void syncModelSquare(false);
     }, [syncModelSquare]);
 
+    const selectionOrderMap = useMemo(() => getModelSelectionOrderMap(config.channels), [config.channels]);
+    const rechargeWechat = useQiguangBalanceStore((state) => state.rechargeWechat);
+
+    const handleCopyWechat = useCallback(async () => {
+        let copied = false;
+        try {
+            if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(rechargeWechat);
+                copied = true;
+            }
+        } catch {
+            copied = false;
+        }
+        if (!copied) {
+            copied = await copy(rechargeWechat);
+        }
+        if (copied) {
+            message.success(`已复制微信号：${rechargeWechat}`);
+        } else {
+            message.warning(`请手动复制微信号：${rechargeWechat}`);
+        }
+    }, [message, rechargeWechat]);
+
     const toggleModelSelection = (modelKey: string, nextSelected?: boolean) => {
-        const nextModels = channel.models.map((item) => {
-            if (channelModelKey(item) !== modelKey) return item;
-            const current = isModelSelectedForCanvas(item);
-            return { ...item, selected: nextSelected !== undefined ? nextSelected : !current };
-        });
-        commitChannelPatch({ models: nextModels });
+        const currentChannels = useConfigStore.getState().config.channels;
+        const exists = currentChannels.some((ch) => ch.id === QIGUANG_CHANNEL_ID);
+        const baseChannels = exists ? currentChannels : [channel, ...currentChannels];
+        updateConfig("channels", toggleChannelModelSelection(baseChannels, QIGUANG_CHANNEL_ID, modelKey, nextSelected));
     };
 
     const toggleGroupSelection = (groupName: string, selectAll: boolean) => {
-        const nextModels = channel.models.map((item) => {
-            if ((item.group || "默认") !== groupName) return item;
-            if (capability !== "all" && item.capability !== capability) return item;
-            return { ...item, selected: selectAll };
-        });
-        commitChannelPatch({ models: nextModels });
+        const currentChannels = useConfigStore.getState().config.channels;
+        const exists = currentChannels.some((ch) => ch.id === QIGUANG_CHANNEL_ID);
+        const baseChannels = exists ? currentChannels : [channel, ...currentChannels];
+        updateConfig(
+            "channels",
+            setChannelModelsSelection(
+                baseChannels,
+                QIGUANG_CHANNEL_ID,
+                (item) => (item.group || "默认") === groupName && (capability === "all" || item.capability === capability),
+                selectAll,
+            ),
+        );
         message.success(selectAll ? `已全选「${groupName}」当前分类模型` : `已取消勾选「${groupName}」当前分类模型`);
     };
 
@@ -191,13 +232,27 @@ export function QiguangRelayPanel() {
                         <Tag color="blue">qiguanghuajing.org</Tag>
                         {syncHint && <Tag color="default">{syncHint}</Tag>}
                     </div>
-                    <Button
-                        size="small"
-                        icon={<ExternalLink className="size-3.5" />}
-                        onClick={() => openExternalPage(QIGUANG_RELAY_MODELS_URL)}
-                    >
-                        去中转站获取密钥
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                        <Button
+                            size="small"
+                            icon={<ExternalLink className="size-3.5" />}
+                            onClick={() => openExternalPage(QIGUANG_RELAY_MODELS_URL)}
+                        >
+                            去中转站获取密钥
+                        </Button>
+                        <span className="inline-flex items-center text-xs whitespace-nowrap">
+                            <span className="opacity-75">充值联系V：</span>
+                            <Tooltip title="点击复制微信号">
+                                <button
+                                    type="button"
+                                    onClick={() => void handleCopyWechat()}
+                                    className="cursor-pointer font-medium text-blue-500 transition-colors hover:text-blue-400 hover:underline dark:text-blue-400 dark:hover:text-blue-300"
+                                >
+                                    {rechargeWechat}
+                                </button>
+                            </Tooltip>
+                        </span>
+                    </div>
                 </div>
 
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -336,6 +391,7 @@ export function QiguangRelayPanel() {
                                     {models.map((m) => {
                                         const key = channelModelKey(m);
                                         const checked = isModelSelectedForCanvas(m);
+                                        const order = checked ? selectionOrderMap.get(encodeChannelModel(QIGUANG_CHANNEL_ID, key)) : undefined;
                                         const badge = CAPABILITY_BADGE[m.capability];
                                         return (
                                             <div
@@ -347,9 +403,10 @@ export function QiguangRelayPanel() {
                                                         : "border-current/15 hover:border-current/30"
                                                 }`}
                                             >
-                                                <Checkbox checked={checked} className="mt-0.5 pointer-events-none" />
+                                                <ModelSelectionOrderBox checked={checked} order={order} />
                                                 <div className="min-w-0 flex-1">
                                                     <div className="flex flex-wrap items-center gap-1.5">
+                                                        <ModelBrandIcon modelName={m.name} ownerBy={m.ownerBy} vendorIcon={m.vendorIcon} />
                                                         <span className="text-xs font-semibold">{m.displayName || m.name}</span>
                                                         <Tag color={badge.color} className="!m-0 !text-[10px]">
                                                             {badge.text}

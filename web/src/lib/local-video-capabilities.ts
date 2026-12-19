@@ -1,0 +1,299 @@
+import { computeVideoSize, inferVideoRatio, parseVideoResolution, videoRatioOptions } from "@/lib/media-size";
+import type { ChannelVideoMode } from "@/lib/channel-config-manifest";
+import { findChannelModel, modelOptionName, type AiConfig } from "@/stores/use-config-store";
+
+export type LocalVideoCapabilities = {
+    modes: ChannelVideoMode[];
+    supportsVideoEdit: boolean;
+    resolutions: string[];
+    videoEditResolutions: string[];
+    supportsAdaptiveRatio: boolean;
+    videoEditLocksAdaptiveRatio: boolean;
+    videoEditLocksAdaptiveResolution: boolean;
+    supportsAudio: boolean;
+};
+
+const RESOLUTION_ORDER = ["480", "720", "1080", "4k"] as const;
+const RESOLUTION_RANK = new Map<string, number>(RESOLUTION_ORDER.map((r, i) => [r, i]));
+
+export function normalizeResolutionToken(raw: string | undefined): string {
+    const lower = String(raw || "").trim().toLowerCase();
+    if (!lower) return "";
+    if (lower === "adaptive" || lower === "自适应") return "adaptive";
+    if (lower === "auto") return "auto";
+    if (lower === "low") return "480";
+    if (lower === "medium" || lower === "high") return "720";
+    if (lower === "4k" || lower === "2160" || lower === "2160p") return "4k";
+    const stripped = lower.replace(/p$/i, "");
+    return /^\d+$/.test(stripped) && Number(stripped) > 0 ? stripped : "";
+}
+
+function sortResolutions(values: Iterable<string>): string[] {
+    const unique = [...new Set([...values].map((v) => normalizeResolutionToken(v)).filter((v) => v && v !== "auto"))];
+    return unique.sort((a, b) => (RESOLUTION_RANK.get(a) ?? 99) - (RESOLUTION_RANK.get(b) ?? 99));
+}
+
+const STANDARD_RATIO_OPTIONS = videoRatioOptions
+    .filter((item) => item.value !== "auto")
+    .map((item) => ({ value: item.value, label: item.value }));
+
+const DEDICATED_VIDEO_EDIT_RE = /(?:video[-_]?edit|\bvace\b|\baleph\b|kling[-_]?o1)/i;
+
+export function resolveLocalVideoCapabilities(
+    config: Pick<AiConfig, "channels" | "model" | "videoModel"> | undefined,
+    modelValue?: string,
+): LocalVideoCapabilities {
+    const target = (modelValue || config?.model || config?.videoModel || "").trim();
+    const entry = config && target ? findChannelModel(config as AiConfig, target) : null;
+    const rawName = (entry?.model.name || modelOptionName(target)).trim().toLowerCase();
+    const explicit = entry?.model.videoCapabilities;
+    const description = String(entry?.model.description || "");
+    const priceKeys = entry?.model.pricing?.resolutionPrices
+        ? sortResolutions(Object.keys(entry.model.pricing.resolutionPrices))
+        : [];
+
+    let resolutions: string[] = ["480", "720", "1080", "4k"];
+    let supportsAdaptiveRatio = true;
+    let supportsVideoEdit = false;
+    let videoEditResolutions: string[] = [];
+    let videoEditLocksAdaptiveRatio = false;
+    let videoEditLocksAdaptiveResolution = false;
+    let supportsAudio = true;
+    let defaultModes: ChannelVideoMode[] | null = null;
+
+    if (rawName === "seedance2.5-a" || rawName === "seedance2.0-a") {
+        resolutions = ["480", "720", "1080", "4k"];
+        supportsAdaptiveRatio = true;
+        supportsVideoEdit = true;
+        videoEditResolutions = ["480", "720"];
+        videoEditLocksAdaptiveRatio = true;
+        defaultModes = ["frames", "reference", "video_edit"];
+    } else if (rawName === "seedance2.5-flash-a" || rawName === "seedance2.0-fast-a" || rawName === "seedance2.0-mini-a") {
+        resolutions = ["480", "720"];
+        supportsAdaptiveRatio = false;
+        supportsVideoEdit = true;
+        videoEditResolutions = ["480", "720"];
+        videoEditLocksAdaptiveRatio = false;
+        defaultModes = ["reference", "video_edit"];
+    } else if (rawName.startsWith("happywan")) {
+        resolutions = ["480", "720", "1080"];
+        supportsAdaptiveRatio = false;
+        supportsVideoEdit = false;
+        defaultModes = ["reference"];
+    } else if (rawName === "kling-4.5-1080") {
+        resolutions = ["1080"];
+        supportsAdaptiveRatio = true;
+        supportsVideoEdit = false;
+        supportsAudio = false;
+        defaultModes = ["frames"];
+    } else if (rawName === "kling-4.5-480") {
+        resolutions = ["480"];
+        supportsAdaptiveRatio = true;
+        supportsVideoEdit = false;
+        supportsAudio = false;
+        defaultModes = ["frames"];
+    } else if (DEDICATED_VIDEO_EDIT_RE.test(rawName)) {
+        resolutions = priceKeys.length ? priceKeys : ["480", "720", "1080"];
+        supportsAdaptiveRatio = true;
+        supportsVideoEdit = true;
+        videoEditResolutions = [...resolutions];
+        videoEditLocksAdaptiveRatio = true;
+    } else if (priceKeys.length) {
+        resolutions = priceKeys;
+    }
+
+    if (priceKeys.length && !explicit?.resolutions && !rawName.startsWith("seedance") && !rawName.startsWith("happywan") && !rawName.startsWith("kling-4.5")) {
+        resolutions = priceKeys;
+    }
+
+    if (explicit?.supportsVideoEdit === undefined && !supportsVideoEdit && description) {
+        const mentionsEdit = /(?:视频编辑|video\s*edit)/i.test(description);
+        const explicitlyUnsupported = /(?:不支持视频编辑|不含视频编辑)/i.test(description);
+        if (mentionsEdit && !explicitlyUnsupported) {
+            supportsVideoEdit = true;
+            videoEditLocksAdaptiveRatio = supportsAdaptiveRatio;
+        }
+    }
+
+    if (description && /(?:1080p\s*\/\s*4k|1080p|4k).*不支持.*(?:编辑|延长)/i.test(description) && !explicit?.videoEditResolutions) {
+        const filtered = resolutions.filter((r) => r === "480" || r === "720");
+        if (filtered.length) videoEditResolutions = filtered;
+    }
+
+    if (explicit) {
+        if (explicit.resolutions?.length) {
+            const sorted = sortResolutions(explicit.resolutions);
+            if (sorted.length) resolutions = sorted;
+        }
+        if (explicit.supportsAdaptiveRatio !== undefined) supportsAdaptiveRatio = explicit.supportsAdaptiveRatio;
+        if (explicit.supportsVideoEdit !== undefined) supportsVideoEdit = explicit.supportsVideoEdit;
+        if (explicit.videoEditResolutions?.length) {
+            const sorted = sortResolutions(explicit.videoEditResolutions);
+            if (sorted.length) videoEditResolutions = sorted;
+        }
+        if (explicit.videoEditLocksAdaptiveRatio !== undefined) videoEditLocksAdaptiveRatio = explicit.videoEditLocksAdaptiveRatio;
+        if (explicit.videoEditLocksAdaptiveResolution !== undefined) videoEditLocksAdaptiveResolution = explicit.videoEditLocksAdaptiveResolution;
+        if (explicit.supportsAudio !== undefined) supportsAudio = explicit.supportsAudio;
+        if (explicit.modes?.includes("video_edit")) supportsVideoEdit = true;
+    }
+
+    if (supportsVideoEdit && !videoEditResolutions.length) {
+        videoEditResolutions = videoEditLocksAdaptiveResolution ? ["adaptive"] : [...resolutions];
+    }
+    if (explicit?.videoEditLocksAdaptiveRatio === undefined && !supportsAdaptiveRatio) {
+        videoEditLocksAdaptiveRatio = false;
+    }
+
+    const baseModes: ChannelVideoMode[] = explicit?.modes?.length
+        ? [...explicit.modes]
+        : defaultModes
+          ? [...defaultModes]
+          : supportsVideoEdit
+            ? ["frames", "reference", "video_edit"]
+            : ["frames", "reference"];
+
+    if (supportsVideoEdit && !baseModes.includes("video_edit") && !explicit?.modes?.length) {
+        baseModes.push("video_edit");
+    }
+    if (!supportsVideoEdit) {
+        const filtered = baseModes.filter((m) => m !== "video_edit");
+        if (filtered.length) {
+            baseModes.length = 0;
+            baseModes.push(...filtered);
+        }
+    }
+
+    return {
+        modes: baseModes,
+        supportsVideoEdit,
+        resolutions,
+        videoEditResolutions,
+        supportsAdaptiveRatio,
+        videoEditLocksAdaptiveRatio,
+        videoEditLocksAdaptiveResolution,
+        supportsAudio,
+    };
+}
+
+export function clampResolutionToAllowed(rawResolution: string | undefined, allowed: readonly string[]): string {
+    if (!allowed.length) return "720";
+    if (allowed.length === 1) return allowed[0];
+    const token = normalizeResolutionToken(rawResolution);
+    if (token && token !== "auto" && token !== "adaptive" && allowed.includes(token)) {
+        return token;
+    }
+    if (token === "adaptive" && allowed.includes("adaptive")) return "adaptive";
+    const parsedNum = Number(parseVideoResolution(rawResolution));
+    const currentRank = RESOLUTION_RANK.get(token) ?? (parsedNum >= 2160 ? 3 : parsedNum >= 1080 ? 2 : parsedNum <= 480 ? 0 : 1);
+    let best = allowed[0];
+    let bestDist = Infinity;
+    for (const candidate of allowed) {
+        const rank = RESOLUTION_RANK.get(candidate) ?? 1;
+        // Prefer clamping down (e.g. 4k/1080 -> 720) when target is higher than max allowed
+        const dist = rank <= currentRank ? currentRank - rank : (rank - currentRank) + 10;
+        if (dist < bestDist) {
+            bestDist = dist;
+            best = candidate;
+        }
+    }
+    return best;
+}
+
+export type EffectiveLocalVideoParams = {
+    caps: LocalVideoCapabilities;
+    videoMode: ChannelVideoMode;
+    allowedResolutions: string[];
+    resolutionLockedAdaptive: boolean;
+    resolution: string;
+    ratioLockedAdaptive: boolean;
+    ratioOptions: Array<{ value: string; label: string }>;
+    selectedRatio: string;
+    needsRepairPatch: Partial<Pick<AiConfig, "videoMode" | "vquality" | "videoAspectRatio" | "size">>;
+};
+
+export function resolveEffectiveLocalVideoParams(
+    config: Pick<AiConfig, "channels" | "model" | "videoModel" | "videoMode" | "vquality" | "videoAspectRatio" | "size">,
+    modelValue?: string,
+    context: { hasVideoInput?: boolean } = {},
+): EffectiveLocalVideoParams {
+    const caps = resolveLocalVideoCapabilities(config, modelValue);
+    const rawMode = config.videoMode === "reference" ? "reference" : config.videoMode === "video_edit" ? "video_edit" : "frames";
+    const modeAllowed = caps.modes.includes(rawMode) && (rawMode !== "video_edit" || caps.supportsVideoEdit);
+    const fallbackMode: ChannelVideoMode = context.hasVideoInput && caps.modes.includes("reference")
+        ? "reference"
+        : caps.modes[0] || "frames";
+    const videoMode: ChannelVideoMode = modeAllowed ? rawMode : fallbackMode;
+
+    const needsRepairPatch: EffectiveLocalVideoParams["needsRepairPatch"] = {};
+    if (videoMode !== rawMode) {
+        needsRepairPatch.videoMode = videoMode;
+    }
+
+    const isEditMode = videoMode === "video_edit";
+    const resolutionLockedAdaptive = isEditMode && caps.videoEditLocksAdaptiveResolution;
+    const allowedResolutions = resolutionLockedAdaptive
+        ? ["adaptive"]
+        : isEditMode && caps.videoEditResolutions.length
+          ? caps.videoEditResolutions
+          : caps.resolutions;
+
+    const rawResToken = normalizeResolutionToken(config.vquality);
+    let resolution: string;
+    if (resolutionLockedAdaptive) {
+        resolution = "adaptive";
+        if (rawResToken !== "adaptive") {
+            needsRepairPatch.vquality = "adaptive";
+        }
+    } else {
+        const resValid = Boolean(rawResToken && rawResToken !== "auto" && rawResToken !== "adaptive" && allowedResolutions.includes(rawResToken));
+        resolution = resValid ? rawResToken : clampResolutionToAllowed(config.vquality || "720", allowedResolutions);
+        if (!resValid && (rawResToken !== "" || !allowedResolutions.includes("720"))) {
+            needsRepairPatch.vquality = resolution;
+        }
+    }
+
+    const ratioLockedAdaptive = isEditMode && caps.videoEditLocksAdaptiveRatio;
+    const allowAdaptiveRatioOption = caps.supportsAdaptiveRatio || ratioLockedAdaptive;
+    const ratioOptions = ratioLockedAdaptive
+        ? [{ value: "adaptive", label: "自适应" }]
+        : allowAdaptiveRatioOption
+          ? [{ value: "adaptive", label: "自适应" }, ...STANDARD_RATIO_OPTIONS]
+          : [...STANDARD_RATIO_OPTIONS];
+
+    const rawRatioAttr = String(config.videoAspectRatio || "").trim();
+    const rawSizeAttr = String(config.size || "").trim();
+    let selectedRatio: string;
+
+    if (ratioLockedAdaptive) {
+        selectedRatio = "adaptive";
+        if (rawRatioAttr !== "adaptive") needsRepairPatch.videoAspectRatio = "adaptive";
+        if (rawSizeAttr !== "auto") needsRepairPatch.size = "auto";
+    } else if (rawRatioAttr === "adaptive" || (!rawRatioAttr && rawSizeAttr === "auto")) {
+        if (allowAdaptiveRatioOption) {
+            selectedRatio = "adaptive";
+        } else {
+            selectedRatio = "16:9";
+            if (rawRatioAttr === "adaptive") needsRepairPatch.videoAspectRatio = "16:9";
+            needsRepairPatch.size = resolution === "adaptive" ? "auto" : computeVideoSize(resolution, "16:9");
+        }
+    } else {
+        const inferred = inferVideoRatio(rawRatioAttr && rawRatioAttr !== "auto" ? rawRatioAttr : rawSizeAttr || "16:9");
+        selectedRatio = inferred === "auto" ? "16:9" : inferred;
+    }
+
+    if (needsRepairPatch.vquality && !needsRepairPatch.size && selectedRatio !== "adaptive") {
+        needsRepairPatch.size = resolution === "adaptive" ? "auto" : computeVideoSize(resolution, selectedRatio);
+    }
+
+    return {
+        caps,
+        videoMode,
+        allowedResolutions,
+        resolutionLockedAdaptive,
+        resolution,
+        ratioLockedAdaptive,
+        ratioOptions,
+        selectedRatio,
+        needsRepairPatch,
+    };
+}

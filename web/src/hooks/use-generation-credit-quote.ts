@@ -12,12 +12,23 @@ import {
 import { requestPlatformGenerationQuote, type PlatformGenerationQuote, type PlatformGenerationQuoteRequest } from "@/services/api/platform-generation-quote";
 import { matchRemoteModel } from "@/services/platform-model-directory";
 import type { AiConfig } from "@/stores/use-config-store";
+import { findChannelModel } from "@/stores/use-config-store";
+import { estimateQiguangModelPrice, isQiguangOfficialChannel } from "@/lib/qiguang-relay-preset";
+import { resolveLocalImageModelParameters } from "@/lib/midjourney-local";
+import { useQiguangBalanceStore } from "@/stores/use-qiguang-balance-store";
 import { useUserStore } from "@/stores/use-user-store";
 
 export type GenerationCreditQuoteState =
     | { status: "idle" }
     | { status: "loading" }
-    | { status: "available"; totalCredits: number; perResultCredits: number; resultCount: number }
+    | {
+          status: "available";
+          totalCredits: number;
+          perResultCredits: number;
+          resultCount: number;
+          currencyAmount?: number;
+          currencySymbol?: string;
+      }
     | { status: "unavailable"; message: string; statusCode?: number; code?: string };
 
 export type UseGenerationCreditQuoteOptions = {
@@ -139,8 +150,35 @@ export function retryGenerationQuote(
 
 export function useGenerationCreditQuote({ config, mode, referenceImageCount, referenceAudioCount = 0, hasVideoInput = false, referenceVideoCount = 0, referenceVideoSeconds, promptLength = 0, enabled: enabledOption = true }: UseGenerationCreditQuoteOptions): { quote: GenerationCreditQuoteState; retry: () => void } {
     const accountId = useUserStore((state) => state.sessionStatus === "authenticated" ? state.user?.id || null : null);
+    const qiguangCurrencySymbol = useQiguangBalanceStore((state) => state.currencySymbol);
     const requiresQuote = config.channelMode === "remote" && (mode === "image" || mode === "video" || mode === "audio");
     const enabled = enabledOption && requiresQuote && Boolean(accountId);
+    const localQiguangQuote = useMemo<GenerationCreditQuoteState | null>(() => {
+        if (!enabledOption || config.channelMode === "remote" || (mode !== "image" && mode !== "video" && mode !== "audio")) {
+            return null;
+        }
+        const selected = config.model || (mode === "image" ? config.imageModel : mode === "video" ? config.videoModel : config.audioModel);
+        if (!selected) return null;
+        const entry = findChannelModel(config, selected);
+        if (!entry || !isQiguangOfficialChannel(entry.channel)) return null;
+        const isLocalMidjourney = mode === "image" && Boolean(resolveLocalImageModelParameters(config, selected));
+        const estimate = estimateQiguangModelPrice(entry.model, {
+            mode,
+            count: mode === "image" ? (isLocalMidjourney ? 1 : (config.count || config.canvasImageCount || "1")) : 1,
+            vquality: config.vquality,
+            videoSeconds: config.videoSeconds,
+            currencySymbol: qiguangCurrencySymbol,
+        });
+        if (!estimate) return null;
+        return {
+            status: "available",
+            totalCredits: estimate.amount,
+            perResultCredits: estimate.perResultAmount,
+            resultCount: estimate.resultCount,
+            currencyAmount: estimate.amount,
+            currencySymbol: estimate.currencySymbol,
+        };
+    }, [config, enabledOption, mode, qiguangCurrencySymbol]);
     const directory = usePlatformModelDirectory(enabled);
     const audioCharacterCount = mode === "audio" ? Math.max(0, Math.floor(Number(promptLength) || 0)) : 0;
     const [quotedAudioCharacterCount, setQuotedAudioCharacterCount] = useState(audioCharacterCount);
@@ -214,7 +252,9 @@ export function useGenerationCreditQuote({ config, mode, referenceImageCount, re
         },
         () => setRetryVersion((version) => version + 1),
     );
-    if (!requiresQuote || !enabledOption) return { quote: { status: "idle" }, retry };
+    if (!requiresQuote || !enabledOption) {
+        return { quote: enabledOption && localQiguangQuote ? localQiguangQuote : { status: "idle" }, retry };
+    }
     if (!accountId) return { quote: { status: "unavailable", message: "请先登录后查看本次积分", statusCode: 401, code: "AUTH_REQUIRED" }, retry };
     if (referenceImageCountInvalid) return { quote: { status: "unavailable", message: "参考图数量无效，请重新选择参考图", statusCode: 400, code: "LIGHT_REFERENCE_IMAGE_COUNT_INVALID" }, retry };
     if (model && parameterView && !parameterView.isValid) {

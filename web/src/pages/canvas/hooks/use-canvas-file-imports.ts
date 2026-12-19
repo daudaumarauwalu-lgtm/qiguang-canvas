@@ -4,7 +4,7 @@ import { nanoid } from "nanoid";
 import type { CanvasNodeData, Position } from "@/types/canvas";
 import { createCanvasNode } from "@/lib/canvas/canvas-node-factory";
 import { CanvasNodeType } from "@/types/canvas";
-import { isAudioFile } from "@/lib/canvas/canvas-generation-helpers";
+import { isAudioFile, isVideoFile } from "@/lib/canvas/canvas-generation-helpers";
 import { placeCanvasImportedNodes } from "../canvas-import-placement";
 import { prepareCanvasFile } from "../canvas-file-import";
 import { createCanvasImportBatch, type CanvasImportSnapshot, type PreparedCanvasImport } from "../canvas-import-batch";
@@ -82,7 +82,7 @@ export function useCanvasFileImports(options: Options) {
             const dispose = batch.dispose;
             batch.dispose = () => { dispose(); referenceOperation?.dispose(); };
             const provisional = files.map((file, index) => {
-                const kind = isAudioFile(file) ? CanvasNodeType.Audio : file.type.startsWith("video/") ? CanvasNodeType.Video : CanvasNodeType.Image;
+                const kind = isAudioFile(file) ? CanvasNodeType.Audio : isVideoFile(file) ? CanvasNodeType.Video : CanvasNodeType.Image;
                 const node = createCanvasNode(kind, position);
                 return { ...node, id: index === 0 && source ? source.id : String(index),
                     position: source && index === 0 ? source.position : { x: position.x - node.width / 2, y: position.y - node.height / 2 },

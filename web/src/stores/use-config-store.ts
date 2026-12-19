@@ -5,18 +5,26 @@ import { nanoid } from "nanoid";
 
 import i18n from "@/i18n";
 import { normalizeImageCount } from "@/lib/platform-model-parameters";
-import { createBuiltinQiguangChannel, isLegacyPlaceholderQiguangChannel, QIGUANG_CHANNEL_ID } from "@/lib/qiguang-relay-preset";
-import type {
-    ApiCallFormat,
-    ChannelConfigManifest,
-    ChannelModel,
-    CustomModelTemplate,
-    ModelCapability,
-    ModelChannel,
-    UpdateSettings,
+import {
+    createBuiltinQiguangChannel,
+    isLegacyPlaceholderQiguangChannel,
+    isQiguangOfficialChannel,
+    QIGUANG_CHANNEL_ID,
+    QIGUANG_DEFAULT_TIMEOUT_MS,
+} from "@/lib/qiguang-relay-preset";
+import {
+    normalizeModelPricing,
+    type ApiCallFormat,
+    type ChannelConfigManifest,
+    type ChannelModel,
+    type ChannelModelPricing,
+    type CustomModelTemplate,
+    type ModelCapability,
+    type ModelChannel,
+    type UpdateSettings,
 } from "@/lib/channel-config-manifest";
 
-export type { ApiCallFormat, ChannelConfigManifest, ChannelModel, CustomModelTemplate, ModelCapability, ModelChannel, UpdateSettings };
+export type { ApiCallFormat, ChannelConfigManifest, ChannelModel, ChannelModelPricing, CustomModelTemplate, ModelCapability, ModelChannel, UpdateSettings };
 export type ReasoningEffort = "auto" | "low" | "medium" | "high" | "xhigh";
 
 export type AiConfig = {
@@ -181,7 +189,7 @@ type ConfigStore = {
     isAiConfigReady: (config: AiConfig, model: string, capability: ModelCapability) => boolean;
 };
 
-const VIDEO_KEYWORDS = ["video", "sora", "veo", "kling", "wan", "hailuo", "vidu", "runway", "luma", "jimeng"];
+const VIDEO_KEYWORDS = ["video", "sora", "veo", "kling", "wan", "seedance", "hailuo", "vidu", "runway", "luma", "jimeng"];
 const AUDIO_KEYWORDS = ["audio", "tts", "speech", "voice", "music", "sound"];
 const IMAGE_KEYWORDS = ["seedream", "gpt-image", "image", "dall-e", "dalle", "imagen", "flux", "sdxl", "stable-diffusion", "midjourney", "kolors", "wanx"];
 
@@ -194,7 +202,7 @@ export function guessCapability(name: string): ModelCapability {
     const value = name.toLowerCase();
     if (VIDEO_KEYWORDS.some((keyword) => value.includes(keyword))) return "video";
     if (AUDIO_KEYWORDS.some((keyword) => value.includes(keyword))) return "audio";
-    if (IMAGE_KEYWORDS.some((keyword) => value.includes(keyword))) return "image";
+    if (IMAGE_KEYWORDS.some((keyword) => value.includes(keyword)) || /(\bmidjourney\b|^mj[-_/\s@]|[-_/\s]mj[-_/\s@]|^mj$|\bniji[-_/\s@\d]|\bniji$)/i.test(value)) return "image";
     return "text";
 }
 
@@ -246,18 +254,137 @@ export function resolveModelForCapability(config: AiConfig, currentModel: string
     return available[0] || defaultModel || "";
 }
 
+function channelOrderTier(channel: Pick<ModelChannel, "id">): number {
+    return channel.id === QIGUANG_CHANNEL_ID ? 0 : 1;
+}
+
+function sortedSelectedModelOptions(
+    channels: readonly ModelChannel[],
+    options?: { capability?: ModelCapability; enabledOnly?: boolean },
+): Array<{ option: string; tier: number; order: number; channelIdx: number; modelIdx: number }> {
+    const items: Array<{ option: string; tier: number; order: number; channelIdx: number; modelIdx: number }> = [];
+    channels.forEach((channel, channelIdx) => {
+        if (options?.enabledOnly && channel.enabled === false) return;
+        const tier = channelOrderTier(channel);
+        channel.models.forEach((model, modelIdx) => {
+            if (!isModelSelectedForCanvas(model)) return;
+            if (options?.capability && model.capability !== options.capability) return;
+            items.push({
+                option: encodeChannelModel(channel.id, channelModelKey(model)),
+                tier,
+                order:
+                    typeof model.selectionOrder === "number" && Number.isFinite(model.selectionOrder) && model.selectionOrder > 0
+                        ? Math.floor(model.selectionOrder)
+                        : Number.POSITIVE_INFINITY,
+                channelIdx,
+                modelIdx,
+            });
+        });
+    });
+    items.sort((a, b) => a.tier - b.tier || a.order - b.order || a.channelIdx - b.channelIdx || a.modelIdx - b.modelIdx);
+    return items;
+}
+
 export function selectableModelsByCapability(config: AiConfig, capability?: ModelCapability) {
-    const enabledChannels = config.channels.filter((channel) => channel.enabled !== false);
-    if (!capability) {
-        return enabledChannels.flatMap((channel) =>
-            channel.models.filter(isModelSelectedForCanvas).map((model) => encodeChannelModel(channel.id, channelModelKey(model))),
-        );
-    }
-    return enabledChannels.flatMap((channel) =>
-        channel.models
-            .filter((model) => isModelSelectedForCanvas(model) && model.capability === capability)
-            .map((model) => encodeChannelModel(channel.id, channelModelKey(model))),
+    return uniqueModelOptions(
+        sortedSelectedModelOptions(config.channels, { capability, enabledOnly: true }).map((item) => item.option),
     );
+}
+
+export function getModelSelectionOrderMap(channels: readonly ModelChannel[]): Map<string, number> {
+    const selected = sortedSelectedModelOptions(channels);
+    const orderMap = new Map<string, number>();
+    selected.forEach((item, index) => {
+        orderMap.set(item.option, index + 1);
+    });
+    return orderMap;
+}
+
+export function compactChannelSelectionOrders(channels: ModelChannel[]): ModelChannel[] {
+    const orderMap = getModelSelectionOrderMap(channels);
+    return channels.map((channel) => ({
+        ...channel,
+        models: channel.models.map((model) => {
+            if (!isModelSelectedForCanvas(model)) {
+                if (model.selectionOrder === undefined) return model;
+                const rest = { ...model };
+                delete rest.selectionOrder;
+                return rest;
+            }
+            const rank = orderMap.get(encodeChannelModel(channel.id, channelModelKey(model)));
+            return rank !== undefined ? { ...model, selectionOrder: rank } : model;
+        }),
+    }));
+}
+
+export function toggleChannelModelSelection(
+    channels: ModelChannel[],
+    channelId: string,
+    modelKey: string,
+    nextSelected?: boolean,
+): ModelChannel[] {
+    const compacted = compactChannelSelectionOrders(channels);
+    let maxOrder = 0;
+    for (const ch of compacted) {
+        for (const m of ch.models) {
+            if (isModelSelectedForCanvas(m) && typeof m.selectionOrder === "number" && m.selectionOrder > maxOrder) {
+                maxOrder = m.selectionOrder;
+            }
+        }
+    }
+    const updated = compacted.map((ch) => {
+        if (ch.id !== channelId) return ch;
+        return {
+            ...ch,
+            models: ch.models.map((m) => {
+                if (channelModelKey(m) !== modelKey) return m;
+                const current = isModelSelectedForCanvas(m);
+                const targetSelected = nextSelected !== undefined ? nextSelected : !current;
+                if (targetSelected) {
+                    return { ...m, selected: true, selectionOrder: current && m.selectionOrder ? m.selectionOrder : maxOrder + 1 };
+                }
+                const rest = { ...m, selected: false };
+                delete rest.selectionOrder;
+                return rest;
+            }),
+        };
+    });
+    return compactChannelSelectionOrders(updated);
+}
+
+export function setChannelModelsSelection(
+    channels: ModelChannel[],
+    channelId: string,
+    matcher: (model: ChannelModel) => boolean,
+    selectAll: boolean,
+): ModelChannel[] {
+    const compacted = compactChannelSelectionOrders(channels);
+    let nextOrder = 0;
+    for (const ch of compacted) {
+        for (const m of ch.models) {
+            if (isModelSelectedForCanvas(m) && typeof m.selectionOrder === "number" && m.selectionOrder > nextOrder) {
+                nextOrder = m.selectionOrder;
+            }
+        }
+    }
+    const updated = compacted.map((ch) => {
+        if (ch.id !== channelId) return ch;
+        return {
+            ...ch,
+            models: ch.models.map((m) => {
+                if (!matcher(m)) return m;
+                if (selectAll) {
+                    if (isModelSelectedForCanvas(m) && m.selectionOrder) return m;
+                    nextOrder += 1;
+                    return { ...m, selected: true, selectionOrder: nextOrder };
+                }
+                const rest = { ...m, selected: false };
+                delete rest.selectionOrder;
+                return rest;
+            }),
+        };
+    });
+    return compactChannelSelectionOrders(updated);
 }
 
 /** The user script (if any) attached to a model; empty string means use the system default call. */
@@ -279,7 +406,15 @@ export function generationConfigProblem(config: AiConfig, model: string, _capabi
     if (!targetModel) {
         return "请在画面右上角配置模型中添加模型";
     }
-    const channel = resolveModelChannel(config, targetModel);
+    const decoded = decodeChannelModel(targetModel);
+    if (decoded && !config.channels.some((item) => item.id === decoded.channelId)) {
+        return "当前模型所属渠道已被删除，请在节点下拉框重新选择可用模型";
+    }
+    const entry = findChannelModel(config, targetModel);
+    if (entry && !isModelSelectedForCanvas(entry.model)) {
+        return `模型「${entry.model.displayName || entry.model.name}」已在设置中取消勾选，请重新勾选或切换其他模型`;
+    }
+    const channel = entry?.channel || resolveModelChannel(config, targetModel);
     if (channel.enabled === false) {
         return `渠道「${channel.name}」已停用，请在「设置 → 模型与渠道」中开启或切换其他模型`;
     }
@@ -320,12 +455,7 @@ function persistManifestToDesktopDisk(config: AiConfig, updateSettings: UpdateSe
 }
 
 function firstAvailableModel(channels: ModelChannel[], capability: ModelCapability): string {
-    for (const channel of channels) {
-        if (channel.enabled === false) continue;
-        const found = channel.models.find((m) => isModelSelectedForCanvas(m) && m.capability === capability);
-        if (found) return encodeChannelModel(channel.id, channelModelKey(found));
-    }
-    return "";
+    return sortedSelectedModelOptions(channels, { capability, enabledOnly: true })[0]?.option || "";
 }
 
 function resolveDefaultModelSelection(current: string | undefined, incoming: string | undefined, channels: ModelChannel[], capability: ModelCapability): string {
@@ -379,7 +509,9 @@ export const useConfigStore = create<ConfigStore>()(
             },
             applyChannelsManifest: (manifest, persistToDisk = true) => {
                 set((state) => {
-                    const normalizedChannels = normalizeChannels({ ...state.config, channels: manifest.channels });
+                    const normalizedChannels = compactChannelSelectionOrders(
+                        normalizeChannels({ ...state.config, channels: manifest.channels }),
+                    );
                     const nextUpdateSettings = manifest.updateSettings ? { ...state.updateSettings, ...manifest.updateSettings } : state.updateSettings;
                     const nextConfig = mergePersistedAiConfig({
                         ...state.config,
@@ -421,7 +553,12 @@ export const useConfigStore = create<ConfigStore>()(
                     webdav: { ...defaultWebdavSyncConfig, ...persistedWebdav },
                     updateSettings: { ...(persistedState.updateSettings || {}), ...(desktopManifest?.updateSettings || {}) },
                     config: mergePersistedAiConfig({
+                        ...(desktopManifest?.defaultModels || {}),
                         ...persistedConfig,
+                        ...(desktopManifest?.defaultModels?.imageModel && !persistedConfig.imageModel ? { imageModel: desktopManifest.defaultModels.imageModel } : {}),
+                        ...(desktopManifest?.defaultModels?.videoModel && !persistedConfig.videoModel ? { videoModel: desktopManifest.defaultModels.videoModel } : {}),
+                        ...(desktopManifest?.defaultModels?.textModel && !persistedConfig.textModel ? { textModel: desktopManifest.defaultModels.textModel } : {}),
+                        ...(desktopManifest?.defaultModels?.audioModel && !persistedConfig.audioModel ? { audioModel: desktopManifest.defaultModels.audioModel } : {}),
                         channels: mergedChannels,
                     }),
                 };
@@ -506,12 +643,22 @@ export function normalizeChannelModels(models: Array<string | ChannelModel> | un
         const groupTag = typeof item === "string" ? undefined : item.groupTag?.trim() || undefined;
         const modelFamily = typeof item === "string" ? undefined : item.modelFamily?.trim() || undefined;
         const ownerBy = typeof item === "string" ? undefined : item.ownerBy?.trim() || undefined;
+        const vendorIcon = typeof item === "string" ? undefined : item.vendorIcon?.trim() || undefined;
         const description = typeof item === "string" ? undefined : item.description?.trim() || undefined;
         const selected = typeof item === "string" ? undefined : typeof item.selected === "boolean" ? item.selected : undefined;
+        const selectionOrder =
+            typeof item !== "string" &&
+            selected !== false &&
+            typeof item.selectionOrder === "number" &&
+            Number.isFinite(item.selectionOrder) &&
+            item.selectionOrder > 0
+                ? Math.floor(item.selectionOrder)
+                : undefined;
+        const pricing = typeof item === "string" ? undefined : normalizeModelPricing(item.pricing);
         const protocol =
             typeof item === "string"
                 ? undefined
-                : item.protocol === "openai" || item.protocol === "gemini" || item.protocol === "custom"
+                : item.protocol === "openai" || item.protocol === "gemini" || item.protocol === "midjourney" || item.protocol === "custom"
                   ? item.protocol
                   : item.template
                     ? "custom"
@@ -527,8 +674,11 @@ export function normalizeChannelModels(models: Array<string | ChannelModel> | un
             ...(groupTag ? { groupTag } : {}),
             ...(modelFamily ? { modelFamily } : {}),
             ...(ownerBy ? { ownerBy } : {}),
+            ...(vendorIcon ? { vendorIcon } : {}),
             ...(description ? { description } : {}),
             ...(selected !== undefined ? { selected } : {}),
+            ...(selectionOrder !== undefined ? { selectionOrder } : {}),
+            ...(pricing ? { pricing } : {}),
             ...(template ? { template } : {}),
             ...(script ? { script } : {}),
         });
@@ -588,11 +738,7 @@ export function modelOptionLabel(config: AiConfig, value: string) {
 
 export function modelOptionsFromChannels(channels: ModelChannel[]) {
     return uniqueModelOptions(
-        channels
-            .filter((channel) => channel.enabled !== false)
-            .flatMap((channel) =>
-                channel.models.filter(isModelSelectedForCanvas).map((model) => encodeChannelModel(channel.id, channelModelKey(model))),
-            ),
+        sortedSelectedModelOptions(channels, { enabledOnly: true }).map((item) => item.option),
     );
 }
 
@@ -601,12 +747,12 @@ export function normalizeModelOptionValue(value: string | undefined, channels: M
     if (!model) return "";
     const decoded = decodeChannelModel(model);
     if (decoded) {
-        const channel = channels.find((item) => item.id === decoded.channelId);
+        const channel = channels.find((item) => item.id === decoded.channelId && item.enabled !== false);
         const matched =
             channel?.models.find((item) => isModelSelectedForCanvas(item) && (channelModelKey(item) === decoded.model || item.name === decoded.model));
         return channel && matched ? encodeChannelModel(channel.id, channelModelKey(matched)) : "";
     }
-    const channel = channels.find((item) => item.models.some((entry) => isModelSelectedForCanvas(entry) && (channelModelKey(entry) === model || entry.name === model))) || channels[0];
+    const channel = channels.find((item) => item.enabled !== false && item.models.some((entry) => isModelSelectedForCanvas(entry) && (channelModelKey(entry) === model || entry.name === model)));
     const matched = channel?.models.find((item) => isModelSelectedForCanvas(item) && (channelModelKey(item) === model || item.name === model));
     return channel && matched ? encodeChannelModel(channel.id, channelModelKey(matched)) : "";
 }
@@ -636,7 +782,9 @@ export function resolveModelRequestConfig(config: AiConfig, value: string) {
     const channel = entry?.channel || resolveModelChannel(config, value);
     const modelProtocol = entry?.model.protocol;
     const effectiveFormat =
-        modelProtocol === "openai" || modelProtocol === "gemini" || modelProtocol === "custom" ? modelProtocol : channel.apiFormat;
+        modelProtocol === "openai" || modelProtocol === "gemini" || modelProtocol === "midjourney" || modelProtocol === "custom"
+            ? modelProtocol
+            : channel.apiFormat;
     return {
         ...config,
         channelMode: "local" as AiConfig["channelMode"],
@@ -652,26 +800,32 @@ export function buildChannelRequestHeaders(channel?: Partial<ModelChannel>): Rec
     if (channel?.timeoutMs && Number.isFinite(channel.timeoutMs)) {
         out["x-qiguang-timeout-ms"] = String(Math.max(1000, Math.round(channel.timeoutMs)));
     }
+    const cleanHeaders: Record<string, string> = {};
     if (channel?.headers && Object.keys(channel.headers).length) {
-        const cleanHeaders: Record<string, string> = {};
         for (const [k, v] of Object.entries(channel.headers)) {
             if (k.trim() && v !== undefined && v !== null && String(v).trim() !== "") {
                 cleanHeaders[k.trim()] = String(v);
             }
         }
-        if (Object.keys(cleanHeaders).length) {
-            if (typeof window !== "undefined" && window.desktopApi?.isDesktop) {
-                try {
-                    const bytes = new TextEncoder().encode(JSON.stringify(cleanHeaders));
-                    let binary = "";
-                    for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
-                    out["x-qiguang-extra-headers"] = btoa(binary);
-                } catch {
-                    Object.assign(out, cleanHeaders);
-                }
-            } else {
+    }
+    if (isQiguangOfficialChannel(channel, channel?.baseUrl)) {
+        const hasClientHeader = Object.keys(cleanHeaders).some((k) => k.toLowerCase() === "x-qiguang-client");
+        if (!hasClientHeader) {
+            cleanHeaders["X-Qiguang-Client"] = "qiguang-canvas";
+        }
+    }
+    if (Object.keys(cleanHeaders).length) {
+        if (typeof window !== "undefined" && window.desktopApi?.isDesktop) {
+            try {
+                const bytes = new TextEncoder().encode(JSON.stringify(cleanHeaders));
+                let binary = "";
+                for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+                out["x-qiguang-extra-headers"] = btoa(binary);
+            } catch {
                 Object.assign(out, cleanHeaders);
             }
+        } else {
+            Object.assign(out, cleanHeaders);
         }
     }
     return out;
@@ -695,8 +849,13 @@ function normalizeChannels(config: AiConfig) {
             if (isLegacyPlaceholderQiguangChannel(channel)) {
                 return createBuiltinQiguangChannel(channel.apiKey || "");
             }
+            const nextTimeoutMs =
+                channel?.id === QIGUANG_CHANNEL_ID && (!channel.timeoutMs || channel.timeoutMs === 120000)
+                    ? QIGUANG_DEFAULT_TIMEOUT_MS
+                    : channel.timeoutMs;
             return createModelChannel({
                 ...channel,
+                timeoutMs: nextTimeoutMs,
                 id: channel.id || (index === 0 ? "default" : `channel-${index + 1}`),
                 name: channel.name || (index === 0 ? i18n.t("config.channels.defaultName") : i18n.t("config.channels.indexedName", { index: index + 1 })),
                 models: normalizeChannelModels(channel.models),
@@ -714,7 +873,7 @@ export function defaultBaseUrlForApiFormat(apiFormat: ApiCallFormat) {
 }
 
 function normalizeApiFormat(apiFormat: unknown): ApiCallFormat {
-    if (apiFormat === "gemini" || apiFormat === "custom") return apiFormat;
+    if (apiFormat === "gemini" || apiFormat === "midjourney" || apiFormat === "custom") return apiFormat;
     return "openai";
 }
 

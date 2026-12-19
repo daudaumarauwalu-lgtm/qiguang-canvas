@@ -1,7 +1,7 @@
 import type { CanvasNodeData } from "@/types/canvas";
 import { isCanvasLocalImageKey } from "@/lib/canvas/canvas-local-image-result";
 import { parseCanvasCloudMediaStorageKey } from "./canvas-cloud-media-identity";
-import type { CanvasCloudSyncLedger, CanvasCloudSyncBlockedReason } from "@/types/canvas-cloud-sync";
+import type { CanvasCloudSyncBlockedReason } from "@/types/canvas-cloud-sync";
 
 export type CanvasUploadStatus = { localKey: string; percent?: number; phase?: "uploading" | "confirming" | "checking"; error?: CanvasCloudSyncBlockedReason; saveError?: CanvasCloudSyncBlockedReason };
 export type CanvasUploadRow = CanvasUploadStatus & { name: string; kind: string; complete: boolean; previewKey?: string; fallback?: string };
@@ -109,48 +109,4 @@ function publish(scope: string, key: string, value?: CanvasUploadStatus) {
     if (JSON.stringify(entries.get(id)) === JSON.stringify(value)) return;
     if (value) entries.set(id, value); else entries.delete(id);
     listeners.get(id)?.forEach(listener => listener());
-}
-/** View state derived from the existing durable ledger; never persisted or put
- * in document history. Only subscribers for the changed source are notified. */
-export function publishCanvasUploadLedger(ledger: CanvasCloudSyncLedger) {
-    const scope = `${ledger.userId}:${ledger.localProjectId}`, keys = new Set<string>();
-    // The acknowledged document owns reference confirmation, not the current
-    // whole-canvas sync state. Build once per ledger event, never per progress tick.
-    const confirmedMedia = new Set<string>();
-    for (const node of ledger.confirmedDocument?.nodes || []) {
-        if ("mediaId" in node.data && node.data.mediaId) confirmedMedia.add(node.data.mediaId);
-        if (node.type === "image") for (const slot of node.data.images || []) confirmedMedia.add(slot.mediaId);
-    }
-    for (const binding of Object.values(ledger.mediaBindings || {})) {
-        if (binding.mediaId && confirmedMedia.has(binding.mediaId)) confirmedMedia.add(binding.localKey);
-    }
-    confirmed.set(scope, confirmedMedia);
-    const pending = awaiting.get(scope);
-    for (const key of pending || []) {
-        const cloud = parseCanvasCloudMediaStorageKey(key);
-        if (confirmedMedia.has(key) || (cloud && confirmedMedia.has(cloud.mediaId))) {
-            pending!.delete(key); completeUpload(scope, key);
-        } else {
-            keys.add(key);
-            publish(scope, key, { localKey: key, saveError: ledger.blockedReason });
-        }
-    }
-    for (const transfer of Object.values(ledger.mediaTransfers || {})) {
-        if (transfer.plan.generationTask) continue;
-        pending?.delete(transfer.plan.localKey);
-        const complete = transfer.plan.importSource ? Boolean(transfer.cloudMediaId) : Boolean(transfer.physicalMediaId && transfer.checkedQueueId === transfer.requestedQueueId);
-        const referenceConfirmed = confirmedMedia.has(transfer.cloudMediaId || `upload:${transfer.plan.uploadId}`)
-            || Boolean(transfer.physicalMediaId && confirmedMedia.has(transfer.physicalMediaId));
-        const receipt = JSON.stringify([transfer.plan.uploadId, transfer.cloudMediaId, transfer.physicalMediaId, transfer.plan.identity, transfer.fingerprint]);
-        const settled = settledTransfers.get(scope) || new Map<string, string>();
-        settledTransfers.set(scope, settled);
-        if (!transfer.error && (complete && (referenceConfirmed || ledger.state === "synced") || settled.get(transfer.plan.localKey) === receipt)) {
-            settled.set(transfer.plan.localKey, receipt);
-            keys.delete(transfer.plan.localKey); completeUpload(scope, transfer.plan.localKey); continue;
-        }
-        const key = transfer.plan.localKey; keys.add(key);
-        publish(scope, key, { localKey: key, phase: complete ? "confirming" : transfer.physicalMediaId ? "checking" : "uploading", error: transfer.error, saveError: ledger.blockedReason });
-    }
-    for (const key of scopeKeys.get(scope) || []) if (!keys.has(key)) publish(scope, key);
-    scopeKeys.set(scope, keys);
 }

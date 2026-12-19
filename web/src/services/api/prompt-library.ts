@@ -1,5 +1,6 @@
 import localforage from "localforage";
 import { canvasDatabaseName } from "#canvas-database-scope";
+import { mirrorDesktopStateJson, readDesktopStateJson } from "@/services/desktop-state-mirror";
 
 export type PromptLibraryItem = {
     id: string;
@@ -55,8 +56,15 @@ async function readLocalItems(): Promise<PromptLibraryItem[]> {
     const initialized = await promptStore.getItem<boolean>(INITIALIZED_KEY);
     const saved = await promptStore.getItem<PromptLibraryItem[]>(ITEMS_KEY);
     if (!initialized && (!Array.isArray(saved) || saved.length === 0)) {
+        const disk = await readDesktopStateJson<{ items?: PromptLibraryItem[] }>("prompt-library");
+        if (disk && Array.isArray(disk.items)) {
+            await promptStore.setItem(ITEMS_KEY, disk.items);
+            await promptStore.setItem(INITIALIZED_KEY, true);
+            return disk.items.map((item) => ({ ...item }));
+        }
         await promptStore.setItem(ITEMS_KEY, DEFAULT_PROMPTS);
         await promptStore.setItem(INITIALIZED_KEY, true);
+        void mirrorDesktopStateJson("prompt-library", { schemaVersion: 1, initialized: true, items: DEFAULT_PROMPTS });
         return DEFAULT_PROMPTS.map((item) => ({ ...item }));
     }
     return Array.isArray(saved) ? saved.map((item) => ({ ...item })) : [];
@@ -65,6 +73,7 @@ async function readLocalItems(): Promise<PromptLibraryItem[]> {
 async function writeLocalItems(items: PromptLibraryItem[]): Promise<void> {
     await promptStore.setItem(INITIALIZED_KEY, true);
     await promptStore.setItem(ITEMS_KEY, items);
+    void mirrorDesktopStateJson("prompt-library", { schemaVersion: 1, initialized: true, items });
 }
 
 export function decodeItem(value: unknown): PromptLibraryItem {

@@ -143,14 +143,15 @@ export async function ensurePluginsLoaded() {
         let failure: unknown = null;
         try {
             await usePluginStore.persist.rehydrate();
-            failure ||= (await loadLocalPlugins())[0]; // Discover shipped plugins first, then activate enabled records.
+            const { failures: localFailures, evaluated } = await loadLocalPlugins(); // Discover shipped plugins first, then activate enabled records without double-evaluating.
+            failure ||= localFailures[0];
             const records = usePluginStore.getState().plugins.filter((record) => record.enabled);
             await Promise.all(
                 records.map(async (record) => {
                     try {
-                        // Discovery has already refreshed bundled sources in the store.
-                        // Reuse that exact download instead of requesting it a second time.
-                        activatePlugin(await evaluatePluginSource(record.source));
+                        // Reuse already-evaluated plugin instance from discovery instead of parsing a 726KB bundle twice.
+                        const plugin = evaluated.get(record.id) ?? await evaluatePluginSource(record.source);
+                        activatePlugin(plugin);
                     } catch (error) {
                         failure ||= error;
                         console.error(`[plugin] Failed to load: ${record.id}`, error);
@@ -175,8 +176,9 @@ export async function retryPluginsLoading() {
 }
 
 // Discover plugins from web/public/plugins. Only the shipped panorama is enabled on first discovery.
-// Refresh metadata and source for existing records while preserving the enabled flag so persisted versions stay current.
-async function loadLocalPlugins(): Promise<unknown[]> {
+// Batch-persist once instead of N disk writes, and skip evaluating unchanged disabled plugins on startup.
+async function loadLocalPlugins(): Promise<{ failures: unknown[]; evaluated: Map<string, CanvasPlugin> }> {
+    const evaluated = new Map<string, CanvasPlugin>();
     let urls: unknown;
     try {
         const response = await fetch("/plugins/index.json");
@@ -186,18 +188,26 @@ async function loadLocalPlugins(): Promise<unknown[]> {
         // A shipped plugin manifest failing to load is retryable; never present it as
         // a permanent missing-node state during a refresh or a network outage.
         console.error("[plugin] Failed to load bundled plugin manifest", error);
-        return [error];
+        return { failures: [error], evaluated };
     }
-    if (!Array.isArray(urls) || !urls.length) return [];
+    if (!Array.isArray(urls) || !urls.length) return { failures: [], evaluated };
     const store = usePluginStore.getState();
     const failures: unknown[] = [];
+    const batchToUpsert: Array<Omit<InstalledPlugin, "installedAt"> & { installedAt?: string }> = [];
+
     await Promise.all(
         urls.map(async (url: string) => {
             try {
                 const source = await fetchPluginSource(withCacheBust(url));
+                const existingByUrl = store.plugins.find((item) => item.local && item.url === url);
+                if (existingByUrl && existingByUrl.source === source && !existingByUrl.enabled) {
+                    // Unchanged disabled local plugin: skip evaluating JS module on cold start
+                    return;
+                }
                 const plugin = await evaluatePluginSource(source);
+                evaluated.set(plugin.id, plugin);
                 const existing = store.plugins.find((item) => item.id === plugin.id);
-                store.upsert({
+                batchToUpsert.push({
                     id: plugin.id,
                     name: plugin.name || plugin.id,
                     version: plugin.version || "0.0.0",
@@ -214,7 +224,11 @@ async function loadLocalPlugins(): Promise<unknown[]> {
             }
         }),
     );
-    return failures;
+
+    if (batchToUpsert.length) {
+        usePluginStore.getState().upsertMany(batchToUpsert);
+    }
+    return { failures, evaluated };
 }
 
 // During local development, refetch VITE_DEV_PLUGINS URLs without caching or persistence on every startup.

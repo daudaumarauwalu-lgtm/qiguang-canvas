@@ -187,8 +187,8 @@ export function buildNodeResponseMessages(context: NodeGenerationContext): AiTex
 }
 
 export async function hydrateNodeGenerationContext(context: NodeGenerationContext) {
-    const { imageToDataUrl } = await import("@/services/image-storage");
-    return { ...context, referenceImages: await Promise.all(context.referenceImages.map(async (image) => ({ ...image, dataUrl: await imageToDataUrl(image) }))) };
+    const { outboundReferenceImageToDataUrl } = await import("@/lib/outbound-image-slim");
+    return { ...context, referenceImages: await Promise.all(context.referenceImages.map(async (image) => ({ ...image, dataUrl: await outboundReferenceImageToDataUrl(image) }))) };
 }
 
 function readNodeTextInput(node: CanvasNodeData) {

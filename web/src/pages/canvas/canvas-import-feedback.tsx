@@ -1,5 +1,6 @@
 import { Check, ChevronDown, ChevronUp, FileImage, Film, Music, X } from "lucide-react";
 import { readCanvasUploadRows, subscribeCanvasUploadRows, dismissCanvasUploadRows, canvasUploadStatusText, canvasUploadPercent, type CanvasUploadRow } from "@/services/canvas-upload-status";
+import { retryCanvasMediaUpload } from "@/services/canvas-project-persistence";
 import { useCanvasMediaPreview } from "@/components/canvas/use-canvas-media-preview";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CanvasImportFeedback } from "./hooks/use-canvas-file-imports";
@@ -66,7 +67,7 @@ export function CanvasImportFeedbackPanel({ scope, batches, retry, dismiss, them
             </div>)}
             {rows.some(row => row.error || row.saveError) && <button type="button" disabled={retrying} onClick={async () => {
                 setRetrying(true); setRetryError("");
-                try { const { retryCanvasMediaUpload } = await import("@/services/canvas-project-persistence"); await retryCanvasMediaUpload(scope.slice(scope.indexOf(":") + 1)); }
+                try { await retryCanvasMediaUpload(scope.slice(scope.indexOf(":") + 1)); }
                 catch { setRetryError("重试未能完成，请保留页面后再试"); }
                 finally { setRetrying(false); }
             }}>{retrying ? "正在重试" : rows.some(row => row.error) ? "重试上传" : "重试保存"}</button>}

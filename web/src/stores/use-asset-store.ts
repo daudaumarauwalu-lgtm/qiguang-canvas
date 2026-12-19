@@ -5,6 +5,7 @@ import { create } from "zustand";
 import "@/lib/localforage-storage";
 import { createAtomicLocalStore } from "@/lib/atomic-local-store";
 import { publishLocalDataInvalidation, subscribeLocalDataInvalidation } from "@/lib/local-data-invalidation";
+import { mirrorDesktopAssetsFromAppState } from "@/services/desktop-state-mirror";
 
 export type AssetKind = "text" | "image" | "video" | "audio";
 export type TextAsset = AssetBase<"text"> & { data: { content: string } };
@@ -181,6 +182,7 @@ async function mutateAssets(update: (assets: Asset[]) => Asset[]) {
             return serializeStoredAssets(update(assets));
         });
         committedAssets = parseStoredAssetState(stored).state.assets;
+        void mirrorDesktopAssetsFromAppState();
         ignoredLocalInvalidations += 1;
         publishLocalDataInvalidation({ domain: "assets" });
         didCommit = true;

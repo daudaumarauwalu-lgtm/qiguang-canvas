@@ -13,8 +13,6 @@ import { searchCanvasLibrary, useCanvasProjectLibrary, type CanvasLibraryProject
 import { useCanvasProjectDownload } from "@/pages/canvas/hooks/use-canvas-project-download";
 import { createCanvasOpenStorageTiming, type CanvasOpenStart } from "@/services/canvas-open-timing";
 
-import { CanvasVersionNotice } from "./canvas-version-notice";
-
 export default function CanvasPage() {
     const { message } = App.useApp();
     const { t } = useTranslation();
@@ -24,6 +22,7 @@ export default function CanvasPage() {
     const autoOpenRef = useRef(false);
     const importingRef = useRef(false);
     const [importing, setImporting] = useState(false);
+    const [lastImportError, setLastImportError] = useState("");
     const [deletion, setDeletion] = useState<{ entries: CanvasLibraryProject[] }>();
     const { token } = theme.useToken();
     const [searchText, setSearchText] = useState("");
@@ -97,19 +96,40 @@ export default function CanvasPage() {
         }
     };
 
-    const importCanvas = async (file?: File) => {
-        if (!file || importingRef.current) return;
+    const importCanvas = async (fileInput?: File | File[] | FileList | null) => {
+        const files = !fileInput
+            ? []
+            : fileInput instanceof File
+              ? [fileInput]
+              : Array.from(fileInput);
+        if (!files.length || importingRef.current) return;
         importingRef.current = true;
         setImporting(true);
+        setLastImportError("");
+        let totalCount = 0;
+        const errors: string[] = [];
         try {
-            const count = await importCanvasProjects(file, {
-                importProject,
-                confirmProject: flushCanvasLocalSave,
-                readProjects: () => (useCanvasLocalReadStatus.getState().status === "ready" ? useCanvasStore.getState().projects : null),
-            });
-            message.success(t("canvas.imported", { count }));
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : t("canvas.importFailed"));
+            for (const file of files) {
+                try {
+                    const count = await importCanvasProjects(file, {
+                        importProject,
+                        confirmProject: flushCanvasLocalSave,
+                        readProjects: () => (useCanvasLocalReadStatus.getState().status === "ready" ? useCanvasStore.getState().projects : null),
+                    });
+                    totalCount += count;
+                } catch (error) {
+                    const detail = error instanceof Error ? error.message : t("canvas.importFailed");
+                    errors.push(`${file.name || "backup.zip"}：${detail}`);
+                }
+            }
+            if (totalCount > 0) {
+                message.success(t("canvas.imported", { count: totalCount }));
+            }
+            if (errors.length) {
+                const combined = errors.join("；");
+                setLastImportError(combined);
+                message.error(combined);
+            }
         } finally {
             importingRef.current = false;
             setImporting(false);
@@ -141,9 +161,14 @@ export default function CanvasPage() {
     if (hydrated && mode === "new") return <main className="flex h-full items-center justify-center bg-background text-sm text-stone-500">{t("canvas.opening")}</main>;
 
     return (
-        <main className="h-full overflow-auto bg-background text-stone-950 dark:text-stone-100">
+        <main
+            className="h-full overflow-auto bg-background text-stone-950 dark:text-stone-100"
+            data-canvas-import-busy={importing ? "1" : "0"}
+            data-canvas-local-read={hydrated ? localRead : "loading"}
+            data-canvas-project-count={library.projects.length}
+            data-canvas-last-import-error={lastImportError}
+        >
             <div className={`mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-8 sm:gap-8 sm:px-6 sm:py-10 ${selecting ? "pb-36 sm:pb-10" : ""}`}>
-                <CanvasVersionNotice />
                 <header className="flex flex-wrap items-end justify-between gap-4 border-b border-stone-200 pb-6 dark:border-stone-800">
                     <div>
                         <p className="text-xs text-stone-500">本地画布空间</p>
@@ -310,7 +335,7 @@ export default function CanvasPage() {
                 )}
             </div>
 
-            <input ref={inputRef} type="file" accept="application/zip,.zip" className="hidden" onChange={(event) => void importCanvas(event.target.files?.[0])} />
+            <input ref={inputRef} type="file" multiple accept="application/zip,.zip" className="hidden" onChange={(event) => void importCanvas(event.target.files)} />
             <Modal
                 open={Boolean(projectDownload.state)}
                 title={`导出画布备份包${projectDownload.state ? `：${projectDownload.state.title}` : ""}`}

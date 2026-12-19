@@ -2,7 +2,7 @@ import { canvasVideoTaskSaveFailed, selectedCanvasGenerationCardView } from "@/l
 import { APP_LAYERS } from "@/lib/app-layers";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { App, Dropdown, Modal, Tooltip } from "antd";
-import { Download, Ellipsis, FolderPlus, Info, Minus, Music2, Plus, RefreshCw, Scissors, Trash2, Ungroup, Upload, Video } from "lucide-react";
+import { Download, Ellipsis, FolderPlus, Info, Minus, Music2, Plus, RefreshCw, Trash2, Ungroup, Upload, Video } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -10,6 +10,7 @@ import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { formatBytes, getDataUrlByteSize } from "@/lib/image-utils";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { useUserStore } from "@/stores/use-user-store";
 import { CanvasNodeType, type CanvasNodeData, type ViewportTransform } from "@/types/canvas";
 import type { CanvasNodeToolbarItem } from "@/types/canvas-plugin";
 import { CanvasImageEditMenu } from "./canvas-image-edit-menu";
@@ -32,7 +33,6 @@ type CanvasNodeHoverToolbarProps = {
     onUpload: (node: CanvasNodeData) => void;
     onUploadReference?: (node: CanvasNodeData) => void;
     onDownload: (node: CanvasNodeData) => void;
-    onEditVideo: (node: CanvasNodeData) => void;
     canDownload?: boolean;
     downloadingNodeIds?: ReadonlySet<string>;
     onSaveAsset: (node: CanvasNodeData) => void;
@@ -75,7 +75,6 @@ export function CanvasNodeHoverToolbar({
     onUpload,
     onUploadReference,
     onDownload,
-    onEditVideo,
     canDownload = false,
     downloadingNodeIds,
     onSaveAsset,
@@ -190,7 +189,6 @@ export function CanvasNodeHoverToolbar({
         ...(isText ? [{ id: "decreaseFont", title: t("canvas.nodeToolbar.decreaseFont"), label: t("canvas.nodeToolbar.zoomOut"), icon: <Minus className="size-4" />, onClick: () => onDecreaseFont(node) }] : []),
         ...(isText ? [{ id: "increaseFont", title: t("canvas.nodeToolbar.increaseFont"), label: t("canvas.nodeToolbar.zoomIn"), icon: <Plus className="size-4" />, onClick: () => onIncreaseFont(node) }] : []),
         ...(isImage && !hasImage && !onUploadReference ? [{ id: "uploadImage", title: t("canvas.nodeToolbar.uploadImage"), label: t("canvas.nodeToolbar.uploadImage"), icon: <Upload className="size-4" />, onClick: () => onUpload(node) }] : []),
-        ...(hasVideo ? [{ id: "editVideo", title: "剪辑视频", label: "剪辑", icon: <Scissors className="size-4" />, onClick: () => onEditVideo(node) }] : []),
         ...(isVideo ? [{ id: "uploadVideo", title: t(hasVideo ? "canvas.nodeToolbar.replaceVideo" : "canvas.nodeToolbar.uploadVideo"), label: t(hasVideo ? "canvas.nodeToolbar.replaceVideo" : "canvas.nodeToolbar.uploadVideo"), icon: <Video className="size-4" />, onClick: () => onUpload(node) }] : []),
         ...(isAudio ? [{ id: "uploadAudio", title: t(hasAudio ? "canvas.nodeToolbar.replaceAudio" : "canvas.nodeToolbar.uploadAudio"), label: t(hasAudio ? "canvas.nodeToolbar.replaceAudio" : "canvas.nodeToolbar.uploadAudio"), icon: <Music2 className="size-4" />, onClick: () => onUpload(node) }] : []),
         ...(hasImage ? imageTools.map((tool) => ({ id: tool.id, title: tool.title, label: tool.label, icon: tool.icon, active: tool.active, onClick: tool.onClick })) : []),
@@ -268,8 +266,11 @@ export function CanvasNodeHoverToolbar({
 
 export function CanvasNodeInfoModal({ node, open, onClose }: { node: CanvasNodeData | null; open: boolean; onClose: () => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const isCloudAuthenticated = useUserStore((state) => state.sessionStatus === "authenticated" && Boolean(state.user?.id));
     const { t } = useTranslation();
-    const imageBytes = node?.type === CanvasNodeType.Image && node.metadata?.content ? getDataUrlByteSize(node.metadata.content) : 0;
+    const imageBytes = node?.type === CanvasNodeType.Image
+        ? (node.metadata?.bytes || (node.metadata?.content ? getDataUrlByteSize(node.metadata.content) : 0))
+        : (node?.metadata?.bytes || 0);
     const batchCount = node?.type === CanvasNodeType.Image ? node.metadata?.images?.length || 0 : 0;
     return (
         <Modal className="canvas-node-info-modal" title={t("canvas.nodeToolbar.nodeInfo")} open={open && Boolean(node)} centered footer={null} onCancel={onClose}>

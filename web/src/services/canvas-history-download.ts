@@ -1,5 +1,5 @@
 import { saveAs } from "file-saver";
-import { fetchCanvasHistoryOriginal } from "@/services/api/canvas-history-download";
+import { withLocalProxy } from "@/stores/use-config-store";
 
 import { getMediaBlob } from "@/services/file-storage";
 import { getImageBlob } from "@/services/image-storage";
@@ -38,7 +38,8 @@ export async function downloadCanvasHistoryResult(record: GenerationHistoryRecor
     if (!original) throw new Error("素材暂时无法读取");
     signal.throwIfAborted();
     if (original instanceof Blob) return saveOriginal(original, filename, file, signal);
-    const response = await fetchCanvasHistoryOriginal(original, signal);
+    const response = await fetch(withLocalProxy(original), { signal });
+    if (!response.ok || !response.body) throw new Error(`原件下载失败（HTTP ${response.status}）`);
     if (file) {
         try {
             const writable = await file.createWritable();

@@ -22,6 +22,7 @@ export function buildNodeContext(host: CanvasPluginHost, node: CanvasNodeData, t
         getDownstream: () => host.getDownstream(node.id),
         applyOps: (ops) => host.applyOps(ops),
         addImageNode: (input, options) => host.addImageNode(node.id, input, options),
+        ...(host.storeImage ? { storeImage: (input) => host.storeImage!(input) } : {}),
         emit: (event, payload) => emitCanvasEvent(event, payload),
         on: (event, handler) => onCanvasEvent(event, handler),
         ai: host.ai,

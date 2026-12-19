@@ -1,7 +1,12 @@
 import type { CanvasClipboard } from "@/stores/canvas/use-canvas-ui-store";
+import { isImportableCanvasMediaFile } from "@/lib/canvas/canvas-generation-helpers";
 
 const NODE_PACKET = "qiguang-canvas-nodes-v1:";
 const MAX_PACKET_LENGTH = 4 * 1024 * 1024;
+
+export function isCanvasClipboardNodePacket(text: string) {
+    return text.startsWith(NODE_PACKET);
+}
 
 const clipboardFailureMessages = {
     CLIPBOARD_TOO_LARGE: "复制内容过大，请分批复制节点",
@@ -79,10 +84,10 @@ export function readCanvasPaste(data: Pick<DataTransfer, "items" | "files" | "ge
         return clipboard ? { kind: "nodes" as const, clipboard } : { kind: "invalid" as const };
     }
     const files = Array.from(data.items || [])
-        .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+        .filter((item) => item.kind === "file")
         .map((item) => item.getAsFile())
-        .filter((file): file is File => Boolean(file));
-    if (!files.length) files.push(...Array.from(data.files || []).filter((file) => file.type.startsWith("image/")));
+        .filter((file): file is File => Boolean(file && isImportableCanvasMediaFile(file)));
+    if (!files.length) files.push(...Array.from(data.files || []).filter((file) => isImportableCanvasMediaFile(file)));
     if (files.length) return { kind: "images" as const, files };
     return { kind: "text" as const, text };
 }

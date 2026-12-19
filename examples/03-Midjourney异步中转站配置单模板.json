@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "name": "Midjourney 异步中转站配置单模板（直出4张单图）",
+  "defaultModels": {
+    "imageModel": "mj-relay::mj_imagine"
+  },
+  "channels": [
+    {
+      "id": "mj-relay",
+      "name": "Midjourney 中转通道（NewAPI / MJ-Proxy 通用）",
+      "description": "兼容支持 /mj/submit/imagine 与 /mj/task/{id}/fetch 异步协议的中转站（如 栖光中转站 / NewAPI / midjourney-proxy）。在图片节点里会自动打开版本、比例、P值、--s/--c/--w/--iw 调节，并把四宫格自动拆成 4 张独立单图。",
+      "enabled": true,
+      "baseUrl": "https://qiguanghuajing.org",
+      "apiKey": "",
+      "apiFormat": "midjourney",
+      "timeoutMs": 300000,
+      "models": [
+        {
+          "id": "mj_imagine",
+          "name": "mj_imagine",
+          "displayName": "Midjourney 标准生图 (直出4张单图)",
+          "capability": "image",
+          "protocol": "midjourney",
+          "modelFamily": "midjourney",
+          "selected": true
+        },
+        {
+          "id": "mj_fast",
+          "name": "mj_fast",
+          "displayName": "Midjourney Fast 极速模式 (直出4张单图)",
+          "capability": "image",
+          "protocol": "midjourney",
+          "modelFamily": "midjourney",
+          "selected": true
+        },
+        {
+          "id": "mj_relax",
+          "name": "mj_relax",
+          "displayName": "Midjourney Relax 慢速省钱模式 (直出4张单图)",
+          "capability": "image",
+          "protocol": "midjourney",
+          "modelFamily": "midjourney",
+          "selected": true
+        },
+        {
+          "id": "niji-6",
+          "name": "mj_imagine",
+          "displayName": "Niji 6 二次元插画 (直出4张单图)",
+          "capability": "image",
+          "protocol": "midjourney",
+          "modelFamily": "midjourney",
+          "selected": false
+        }
+      ]
+    }
+  ]
+}

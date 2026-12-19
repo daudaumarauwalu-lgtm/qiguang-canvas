@@ -27,7 +27,7 @@ export function createCanvasImageCopySession(signal: AbortSignal, scope: string,
             });
             // Known formats start writing inside the gesture. Legacy missing metadata is resolved first;
             // browsers requiring a fresh gesture report permission denial, never a false format error.
-            const write = (mimeType?: string) => copyCanvasImageToSystemClipboard({ mimeType, readOriginal,
+            const write = (mimeType?: string) => copyCanvasImageToSystemClipboard({ mimeType, storageKey: source.storageKey, readOriginal,
                 onOriginalReady: () => { endWrite = beginCanvasSaveTiming(projectId, "clipboard-write"); },
             });
             const operation = source.mimeType?.startsWith("image/") ? write(source.mimeType)

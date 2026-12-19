@@ -17,18 +17,12 @@ function CanvasSaveTimingDiagnosticsPanel() {
         setEnabled(isCanvasSaveTimingEnabled());
         setReport(JSON.stringify(readCanvasSaveTiming(), null, 2));
     };
-    const inspectReceipts = async () => {
-        const { collectCanvasSaveReceiptDiagnostics } = await import('@/services/canvas-recovery-diagnostics');
-        const receipts = await collectCanvasSaveReceiptDiagnostics().catch(() => 'unavailable');
-        setReport(JSON.stringify({ ...readCanvasSaveTiming(), receipts }, null, 2));
-    };
     return <details className="mt-2 text-xs" onToggle={event => { if (event.currentTarget.open) refresh(); }}>
         <summary className="cursor-pointer opacity-70">保存耗时诊断</summary>
         <p className="my-2 opacity-70">默认关闭，仅在当前标签页内记录；返回列表后仍可查看，刷新页面清空。记录区间可能重叠，不可相加。</p>
         <div className="flex flex-wrap gap-2">
             <button type="button" className="rounded px-2 py-1 hover:bg-black/5 dark:hover:bg-white/10" onClick={() => { setCanvasSaveTimingEnabled(!isCanvasSaveTimingEnabled()); refresh(); }}>{enabled ? "停止记录" : "开始记录"}</button>
             <button type="button" className="rounded px-2 py-1 hover:bg-black/5 dark:hover:bg-white/10" onClick={refresh}>刷新报告</button>
-            <button type="button" className="rounded px-2 py-1 hover:bg-black/5 dark:hover:bg-white/10" onClick={inspectReceipts}>另行核对保存回执</button>
             <button type="button" className="rounded px-2 py-1 hover:bg-black/5 dark:hover:bg-white/10" onClick={() => { clearCanvasSaveTiming(); refresh(); }}>清空报告</button>
         </div>
         <p className="mt-2 opacity-70">刷新报告只读取计时内存。保存结束后再核对回执，该操作会读取本机画布库，可能影响同时进行的耗时测量。canvasSaveTiming=record 可在首次账号就绪时记录启动；切换账号清空并停止记录。canonical-lock/read/submit 分别表示规范快照等锁、读取解析、提交处理；startup-check 的 reason 是恢复未能跳过的原因。</p>

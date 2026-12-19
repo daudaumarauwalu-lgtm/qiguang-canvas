@@ -4,10 +4,37 @@ import { decodeLocalImage, renderLocalImage } from "@/lib/canvas/canvas-local-im
 import type { LocalImageRecipe, LocalImageTransform } from "@/lib/canvas/canvas-local-image-result";
 
 // Full exports used to be serialized by an open dialog. Keep that CPU/memory
-// bound after the dialog closes, including a 12x12 split. This is only an
-// encoding lane, not a second upload queue. Resolve dependencies before it.
+// bound after the dialog closes, including a 12x12 split. Reuse a single worker
+// and cache the decoded source bitmap across tiles of the same source image.
 let exporting: Promise<unknown> = Promise.resolve();
-async function exportOriginal(blob: Blob, transform: LocalImageTransform, signal: AbortSignal) {
+let sharedWorker: Worker | null = null;
+let sharedWorkerIdleTimer: ReturnType<typeof setTimeout> | null = null;
+let workerJobSeq = 0;
+
+function releaseSharedWorkerSoon() {
+    if (sharedWorkerIdleTimer !== null) clearTimeout(sharedWorkerIdleTimer);
+    sharedWorkerIdleTimer = setTimeout(() => {
+        sharedWorkerIdleTimer = null;
+        if (sharedWorker) {
+            try { sharedWorker.postMessage({ releaseCache: true }); } catch {}
+            sharedWorker.terminate();
+            sharedWorker = null;
+        }
+    }, 8_000);
+}
+
+function destroySharedWorker() {
+    if (sharedWorkerIdleTimer !== null) {
+        clearTimeout(sharedWorkerIdleTimer);
+        sharedWorkerIdleTimer = null;
+    }
+    if (sharedWorker) {
+        sharedWorker.terminate();
+        sharedWorker = null;
+    }
+}
+
+async function exportOriginal(blob: Blob, transform: LocalImageTransform, signal: AbortSignal, sourceKey?: string) {
     const run = exporting.catch(() => {}).then(async () => {
         signal.throwIfAborted();
         if (typeof Worker === "undefined" || typeof OffscreenCanvas === "undefined") {
@@ -15,18 +42,40 @@ async function exportOriginal(blob: Blob, transform: LocalImageTransform, signal
             try { return await renderLocalImage(decoded.image, decoded.width, decoded.height, transform, Infinity, blob); }
             finally { decoded.release(); }
         }
-        const worker = new Worker(new URL("../lib/canvas/canvas-local-image-render.worker.ts", import.meta.url), { type: "module" });
+        if (sharedWorkerIdleTimer !== null) {
+            clearTimeout(sharedWorkerIdleTimer);
+            sharedWorkerIdleTimer = null;
+        }
+        const worker = sharedWorker || (sharedWorker = new Worker(new URL("../lib/canvas/canvas-local-image-render.worker.ts", import.meta.url), { type: "module" }));
+        const id = ++workerJobSeq;
         let abort = () => {};
+        let crashedOrAborted = false;
         try {
             return await new Promise<{ blob: Blob; width: number; height: number }>((resolve, reject) => {
-                abort = () => reject(signal.reason);
+                abort = () => {
+                    crashedOrAborted = true;
+                    reject(signal.reason);
+                };
                 signal.addEventListener("abort", abort, { once: true });
-                worker.onmessage = event => event.data.blob instanceof Blob ? resolve(event.data) : reject(new Error("图片导出失败，请重试保存"));
-                worker.onerror = () => reject(new Error("图片处理暂不可用，请重试保存"));
-                worker.postMessage({ blob, transform });
+                worker.onmessage = (event) => {
+                    if (event.data?.id !== id) return;
+                    if (event.data.blob instanceof Blob) resolve(event.data);
+                    else reject(new Error("图片导出失败，请重试保存"));
+                };
+                worker.onerror = () => {
+                    crashedOrAborted = true;
+                    reject(new Error("图片处理暂不可用，请重试保存"));
+                };
+                worker.postMessage({ id, sourceKey, blob, transform });
                 if (signal.aborted) abort();
             });
-        } finally { signal.removeEventListener("abort", abort); worker.terminate(); }
+        } finally {
+            signal.removeEventListener("abort", abort);
+            worker.onmessage = null;
+            worker.onerror = null;
+            if (crashedOrAborted) destroySharedWorker();
+            else releaseSharedWorkerSoon();
+        }
     });
     exporting = run.catch(() => {});
     return run;
@@ -54,6 +103,7 @@ export async function materializeCanvasLocalImage(recipe: LocalImageRecipe, scop
         const blob = source.blob || await readCanvasOriginal(source.storageKey, { kind: "image", content: source.content, scope: source.scope, signal: controller.signal });
         if (!blob) throw new Error("原图读取失败，编辑内容已保留，请重试保存");
         controller.signal.throwIfAborted();
-        return (await exportOriginal(blob, recipe.transform, controller.signal)).blob;
+        const cacheKey = source.storageKey || source.content || "";
+        return (await exportOriginal(blob, recipe.transform, controller.signal, cacheKey || undefined)).blob;
     } finally { unsubscribe(); }
 }

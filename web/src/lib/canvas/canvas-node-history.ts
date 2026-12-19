@@ -185,7 +185,7 @@ export function applyNodeHistoryResult(node: CanvasNodeData, record: GenerationH
             // the same task's owner URL; persist the key's canonical address so
             // saving never interprets this selection as replacement bytes.
             content: canvasCloudMediaContentPathForStorageKey(record.storageKey)
-                || (record.storageKey && url.startsWith("blob:") ? undefined : url || undefined),
+                || (record.storageKey && (url.startsWith("blob:") || url.startsWith("qiguang:")) ? undefined : url || undefined),
             storageKey: record.storageKey,
             naturalWidth: record.width,
             naturalHeight: record.height,

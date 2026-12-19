@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, Cpu } from "lucide-react";
+import { Check, ChevronDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { DropdownMenu } from "radix-ui";
 import { Tooltip } from "antd";
@@ -8,6 +8,7 @@ import i18n from "@/i18n";
 import { appPopupLayer } from "@/lib/app-layers";
 import { cn } from "@/lib/utils";
 import { findChannelModel, modelOptionLabel, modelOptionName, selectableModelsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
+import { ModelBrandIcon } from "@/components/model-brand-icon";
 import { useSettingsDialogStore } from "@/stores/use-settings-dialog-store";
 import { usePlatformModelDirectory } from "@/hooks/use-platform-model-directory";
 import { remoteModelPickerState } from "@/services/platform-model-directory";
@@ -41,6 +42,7 @@ export function ModelPicker({ config, value, onChange, onUserChange, capability,
     const open = controlledOpen ?? internalOpen;
     const setOpen = (value: boolean) => { setInternalOpen(value); onOpenChange?.(value); };
     const triggerRef = useRef<HTMLButtonElement>(null);
+    const contentRef = useRef<HTMLDivElement>(null);
     const directory = usePlatformModelDirectory(config.channelMode === "remote");
     useEffect(() => { if (open && config.channelMode === "remote") void directory.refreshIfStale(); }, [open, config.channelMode, directory.refreshIfStale]);
     const platformModels = directory.models;
@@ -68,7 +70,11 @@ export function ModelPicker({ config, value, onChange, onUserChange, capability,
     };
 
     useEffect(() => {
-        if (preserveValue || disabled || !current || (config.channelMode === "remote" && directory.status !== "ready")) return;
+        if (preserveValue || disabled || (config.channelMode === "remote" && directory.status !== "ready")) return;
+        if (!current) {
+            if (config.channelMode !== "remote" && value) onChange("");
+            return;
+        }
         if (value !== current) onChange(current);
     }, [config.channelMode, current, directory.status, disabled, onChange, value, preserveValue]);
 
@@ -83,6 +89,18 @@ export function ModelPicker({ config, value, onChange, onUserChange, capability,
     useEffect(() => {
         if (disabled) setOpen(false);
     }, [disabled]);
+
+    useEffect(() => {
+        if (!open) return;
+        const raf = requestAnimationFrame(() => {
+            const el = contentRef.current;
+            if (!el) return;
+            if (el.getAttribute("data-side") === "top") {
+                el.scrollTop = el.scrollHeight;
+            }
+        });
+        return () => cancelAnimationFrame(raf);
+    }, [open, options.length]);
 
     return (
         <DropdownMenu.Root
@@ -113,13 +131,14 @@ export function ModelPicker({ config, value, onChange, onUserChange, capability,
                     title={current ? remoteLabel(platformModels, config, current) : config.channelMode === "remote" ? remoteState.label : pickerPlaceholder}
                     disabled={disabled}
                 >
-                    {showIcon && <ModelIcon model={current} />}
+                    {showIcon && <ModelIcon config={config} model={current} />}
                     <span className="canvas-model-picker-text min-w-0 flex-1 truncate text-left" style={{ fontSize: "14px" }}>{current ? remoteLabel(platformModels, config, current) : config.channelMode === "remote" ? remoteState.label : pickerPlaceholder}</span>
                     <ChevronDown className="pointer-events-none size-4 shrink-0 text-muted-foreground" />
                 </button>
             </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
                 <DropdownMenu.Content
+                    ref={contentRef}
                     data-canvas-model-picker-menu
                     data-canvas-no-zoom
                     className="max-h-[min(var(--radix-dropdown-menu-content-available-height),18rem)] w-80 max-w-[calc(100vw-24px)] overflow-x-hidden overflow-y-auto rounded-xl border border-border/70 bg-popover p-1 text-popover-foreground shadow-xl outline-none"
@@ -148,7 +167,11 @@ export function ModelPicker({ config, value, onChange, onUserChange, capability,
                         </>
                     ) : null}
                     {options.length ? (
-                        <DropdownMenu.RadioGroup value={current} onValueChange={selectFromUser}>
+                        <DropdownMenu.RadioGroup
+                            value={current}
+                            onValueChange={selectFromUser}
+                            className="flex flex-col [[data-side=top]_&]:flex-col-reverse"
+                        >
                             {options.map((model) => {
                                 const platformModel = platformModels.find((item) => item.id === model);
                                 const disabledReason = platformModel?.locked ? "即将上架" : platformModel ? optionDisabledReason?.(platformModel) : undefined;
@@ -200,7 +223,7 @@ function ModelLabel({ config, model, platformModels }: { config: AiConfig; model
     if (config.channelMode === "remote") {
         return (
             <span className="flex min-w-0 items-center gap-2">
-                <ModelIcon model={model} />
+                <ModelIcon config={config} model={model} />
                 <span className="truncate">{remoteLabel(platformModels, config, model)}</span>
             </span>
         );
@@ -211,7 +234,7 @@ function ModelLabel({ config, model, platformModels }: { config: AiConfig; model
     return (
         <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
             <span className="flex min-w-0 items-center gap-2">
-                <ModelIcon model={entry?.model.name || model} />
+                <ModelIcon config={config} model={model} />
                 <span className="truncate">{display}</span>
             </span>
             {groupText ? (
@@ -233,18 +256,14 @@ function remoteLabel(platformModels: PlatformModel[], config: AiConfig, model: s
     return match?.displayName || match?.model || model;
 }
 
-function ModelIcon({ model }: { model: string }) {
-    const icon = resolveModelIcon(modelOptionName(model));
-    return icon ? <img src={icon} alt="" className="size-4 shrink-0 dark:invert" /> : <Cpu className="size-4 shrink-0 opacity-70" />;
-}
-
-function resolveModelIcon(model: string) {
-    const name = model.toLowerCase();
-    if (name.includes("claude") || name.includes("anthropic")) return "/icons/claude.svg";
-    if (name.includes("gemini") || name.includes("google")) return "/icons/gemini.svg";
-    if (name.includes("gpt") || name.includes("openai")) return "/icons/openai.svg";
-    if (name.includes("grok") || name.includes("grok")) return "/icons/grok.svg";
-    if (name.includes("deepseek") || name.includes("deepseek")) return "/icons/deepseek.svg";
-    if (name.includes("glm") || name.includes("glm")) return "/icons/glm.svg";
-    return "";
+function ModelIcon({ config, model }: { config: AiConfig; model: string }) {
+    const entry = config.channelMode !== "remote" && model ? findChannelModel(config, model) : null;
+    const modelName = entry?.model.name || modelOptionName(model);
+    return (
+        <ModelBrandIcon
+            modelName={modelName}
+            ownerBy={entry?.model.ownerBy}
+            vendorIcon={entry?.model.vendorIcon}
+        />
+    );
 }

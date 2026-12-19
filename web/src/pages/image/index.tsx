@@ -313,10 +313,10 @@ export default function ImagePage() {
         return { text, config: freezeCanvasImageGenerationConfig(snapshotConfig, platformModel || undefined), references: [...references] };
     };
 
-    const storeGenerationResult = async (resultId: string, image: { id: string; dataUrl: string }, itemStartedAt: number) => {
+    const storeGenerationResult = async (resultId: string, image: { id: string; dataUrl: string; blob?: Blob }, itemStartedAt: number) => {
         try {
-            const stored = await uploadImage(image.dataUrl);
-            const displayUrl = stored.url || image.dataUrl;
+            const stored = await uploadImage(image.blob || image.dataUrl);
+            const displayUrl = stored.url || (image.blob ? "" : image.dataUrl);
             const nextImage: GeneratedImage = { id: image.id, dataUrl: displayUrl, ...(stored.storageKey ? { storageKey: stored.storageKey } : {}), durationMs: performance.now() - itemStartedAt, width: stored.width, height: stored.height, bytes: stored.bytes, mimeType: stored.mimeType };
             const snapshot = generationSnapshotRef.current;
             await recordDurableOutput({ status: "success", kind: "image", origin: "ai", source: "image-studio", title: snapshot?.text.slice(0, 32), prompt: snapshot?.text, model: snapshot?.config.imageModel || snapshot?.config.model || model, storageKey: stored.storageKey, fallbackUrl: displayUrl, width: stored.width, height: stored.height, bytes: stored.bytes, mimeType: stored.mimeType, durationMs: nextImage.durationMs });
@@ -333,9 +333,22 @@ export default function ImagePage() {
         try {
             const retryConfig = { ...snapshot.config, count: "1" };
             const result = snapshot.references.length ? await requestEdit(retryConfig, snapshot.text, snapshot.references) : await requestGeneration(retryConfig, snapshot.text);
-            const image = result.images[0];
-            if (!image) throw new Error(t("imageWorkbench.missingResult"));
-            const stored = await storeGenerationResult(resultId, image, itemStartedAt);
+            const firstImage = result.images[0];
+            if (!firstImage) throw new Error(t("imageWorkbench.missingResult"));
+            const stored = await storeGenerationResult(resultId, firstImage, itemStartedAt);
+            // If retrying a multi-output model (e.g. Midjourney 4 split quadrants), preserve the extra images too.
+            if (result.images.length > 1) {
+                const extras = result.images.slice(1).map((img) => ({ id: nanoid(), image: img }));
+                setResults((value) => {
+                    const idx = value.findIndex((item) => item.id === resultId);
+                    const placeholders = extras.map((entry) => ({ id: entry.id, status: "pending" as const }));
+                    if (idx < 0) return [...value, ...placeholders];
+                    return [...value.slice(0, idx + 1), ...placeholders, ...value.slice(idx + 1)];
+                });
+                await Promise.allSettled(
+                    extras.map((entry) => storeGenerationResult(entry.id, entry.image, itemStartedAt)),
+                );
+            }
             if (result.error) message.warning(result.error);
             return stored;
         } catch (error) {

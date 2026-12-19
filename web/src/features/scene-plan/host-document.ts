@@ -1,6 +1,4 @@
 import { allSceneElements } from "./core/backgrounds";
-import { planCanvasCloudMedia } from "@/lib/canvas/canvas-cloud-media-plan";
-import { projectCanvasCloudDocument } from "@/lib/canvas/canvas-cloud-document";
 import type { CanvasCloudLocalSnapshot } from "@/types/canvas-cloud";
 import { validateScenePlan } from "@/lib/canvas/scene-plan-wire";
 import { uploadImage, imageToDataUrl, storeCanvasLocalImage } from "@/services/image-storage";
@@ -60,9 +58,9 @@ export async function prepareScenePlan(document: SceneDocument, signal: AbortSig
     return { scenePlan, references, storageKey: image.storageKey, generationHistoryRecordId: historyId, mimeType: image.mimeType, bytes: image.bytes, naturalWidth: image.width, naturalHeight: image.height, status: "success" };
 }
 
-/** Same planner and byte limits as ordinary saving, without network activity. */
+const MAX_SCENE_PLAN_SNAPSHOT_BYTES = 20 * 1024 * 1024;
+
 export function assertScenePlanFitsCanvas(snapshot: CanvasCloudLocalSnapshot) {
-    const plan = planCanvasCloudMedia(snapshot);
-    const projected = projectCanvasCloudDocument(plan.snapshot, { mediaIdsByLocalKey: plan.mediaIdsByLocalKey });
-    if (projected.diagnostics.some((item) => item.code === "DOCUMENT_TOO_LARGE")) throw new Error("调度图超过当前画布的保存容量，请精简图形或移到新画布；编辑稿仍保留");
+    const bytes = new TextEncoder().encode(JSON.stringify(snapshot)).byteLength;
+    if (bytes > MAX_SCENE_PLAN_SNAPSHOT_BYTES) throw new Error("调度图超过当前画布的保存容量，请精简图形或移到新画布；编辑稿仍保留");
 }

@@ -5,6 +5,7 @@ import { nanoid } from "nanoid";
 import { createAtomicLocalStore, type AtomicLocalUpdateOptions } from "@/lib/atomic-local-store";
 import { publishLocalDataInvalidation, subscribeLocalDataInvalidation } from "@/lib/local-data-invalidation";
 import { collectCanvasReferenceKeys, planGenerationRetention, planManualGenerationDeletion, syncGenerationReferenceState } from "@/services/generation-retention";
+import { mirrorDesktopStateJson } from "@/services/desktop-state-mirror";
 import type { GenerationDeletionMarker, GenerationDeletionRuntime, GenerationHistoryIndex, GenerationHistoryInput, GenerationHistoryRecord, GenerationRetentionPlan, GenerationRetentionRuntime } from "@/types/generation-history";
 
 const HISTORY_KEY = "index";
@@ -85,6 +86,7 @@ export function createGenerationHistoryService(options: HistoryServiceOptions = 
         const next = normalizeStoredIndex(committed, createId, currentTime());
         useCommittedIndex(next);
         if (changed) {
+            void mirrorDesktopStateJson("generation-history", next);
             publishingHistoryInvalidation = true;
             try {
                 publishLocalDataInvalidation({ domain: "generation-history" });

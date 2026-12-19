@@ -1,4 +1,5 @@
 import { imageParameterPatch, selectAudioModelParameters, selectVideoModelParameters, videoParameterPatch, type PlatformModelParameters } from "@/lib/platform-model-parameters";
+import { resolveLocalImageModelParameters } from "@/lib/midjourney-local";
 import { activeRemoteModelForDefaults } from "@/services/platform-model-directory";
 import { useCanvasGenerationPreferencesStore, type CanvasGenerationPreferences } from "@/stores/canvas/use-canvas-generation-preferences-store";
 import type { AiConfig } from "@/stores/use-config-store";
@@ -19,11 +20,13 @@ export function resolveCanvasGenerationDefaults(
     mode: CanvasGenerationMode,
     options: { hasVideoInput?: boolean; model?: PlatformModelParameters; preferences?: CanvasGenerationPreferences } = {},
 ): AiConfig {
-    if (config.channelMode !== "remote" || !node || mode === "text") return config;
-    const model = options.model ?? activeRemoteModelForDefaults(config.model, mode);
+    if (!node || mode === "text") return config;
+    const isRemote = config.channelMode === "remote";
+    if (!isRemote && mode !== "image") return config;
+    const model = options.model ?? (isRemote ? activeRemoteModelForDefaults(config.model, mode) : resolveLocalImageModelParameters(config, config.model));
     if (!model) return config;
     const preferences = options.preferences ?? useCanvasGenerationPreferencesStore.getState().preferences;
-    const saved = preferences.remote?.[mode]?.models?.[config.model];
+    const saved = preferences[isRemote ? "remote" : "local"]?.[mode]?.models?.[config.model];
     const input = { ...config };
     for (const key of fields[mode]) {
         const sourceKey = key === "videoSeconds" ? "seconds" : key === "videoGenerateAudio" ? "generateAudio" : key;

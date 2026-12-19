@@ -1,6 +1,6 @@
 import { create } from "zustand";
 
-export type SettingsCategory = "models" | "storage" | "playback" | "appearance" | "reading" | "canvas" | "agent" | "usage" | "recharge";
+export type SettingsCategory = "models" | "storage" | "playback" | "appearance" | "reading" | "canvas" | "update" | "agent" | "usage" | "recharge";
 type SettingsRequest = { category: SettingsCategory; projectId?: string; onContinue?: () => void };
 
 function normalizeCategory(category: SettingsCategory): SettingsCategory {

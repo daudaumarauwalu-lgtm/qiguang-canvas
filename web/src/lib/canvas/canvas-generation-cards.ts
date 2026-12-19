@@ -74,7 +74,7 @@ export function canvasNodeLoadingLabel(node: CanvasNodeData, task?: CanvasGenera
 
 /** Presentation only: an interrupted query and a completed server task are different facts. */
 export function canvasGenerationStatusTiming(card: CanvasGenerationCard, observing: boolean, now: number, progress?: GenerationProgressObservation, task?: CanvasGenerationTaskFacts) {
-    const sample = !progress?.taskId || progress.taskId === card.taskId ? progress : undefined;
+    const sample = !card.taskId || !progress?.taskId || progress.taskId === card.taskId ? progress : undefined;
     const remote = card.taskId && task?.id === card.taskId ? task : undefined;
     // The project receipt can arrive while the initial synchronous POST is still open.
     // Its public "processing" includes submission and does not prove provider acceptance.
@@ -117,7 +117,7 @@ export function canvasGenerationStatusTiming(card: CanvasGenerationCard, observi
 
 export type CanvasGenerationProgress = GenerationProgressObservation;
 export function canvasGenerationProgress(value: CanvasGenerationProgress, kind?: CanvasGenerationCard["kind"]) {
-    const labels = { preparing: kind === "audio" ? "正在准备声音样本" : "正在准备参考素材", confirming: "正在确认生成位置", submitting: "正在提交生成请求", "platform-processing": "平台正在处理", accepted: "任务已被接收", processing: "正在生成", delivering: "结果已生成，正在保存", ready: "已完成准备显示" };
+    const labels = { preparing: kind === "audio" ? "正在准备声音样本" : "正在准备参考素材", confirming: "正在确认生成位置", submitting: "正在发送请求至服务器", "platform-processing": "平台正在处理", accepted: "已送达服务器，排队生成中", processing: "服务器已接收，正在生成中", delivering: "结果已生成，正在下载保存", ready: "已完成准备显示" };
     const real = typeof value.progress === "number" && Number.isFinite(value.progress) && value.progress >= 0 && value.progress <= 100;
     const stages = { preparing: 0, confirming: 0, submitting: 0, "platform-processing": 0, accepted: 10, processing: 20, delivering: 99, ready: 100 };
     const label = value.stage === "preparing" && value.referenceTotal
@@ -335,7 +335,7 @@ export function observeCanvasGenerationCard(
                 && !(phase === "started" && !existing && item.status === "success" && item.resultIds?.length)),
             card,
         ],
-        selectedGenerationCardId: !existing && phase === "started" ? id : previous.selectedGenerationCardId,
+        selectedGenerationCardId: !existing && (phase === "started" || phase === "failed") ? id : previous.selectedGenerationCardId,
     };
     // Older cloud documents can lose the selection while retaining a pending
     // task over a missing primary. Only an actual query of that exact task may

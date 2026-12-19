@@ -1,24 +1,49 @@
 const crypto = require("node:crypto");
-const os = require("node:os");
 const path = require("node:path");
 const fs = require("node:fs");
 const { pathToFileURL } = require("node:url");
-const { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, shell } = require("electron");
+const { app, BrowserWindow, dialog, Menu, nativeImage, net, protocol, shell } = require("electron");
 
 const { createAgentMcpServerManager } = require("./agent-mcp-server.cjs");
 const { scrubModelsManifest } = require("./agent-mcp-tools.cjs");
-const { startLocalProxyServer, testChannelConnection } = require("./local-proxy.cjs");
+const { startLocalProxyServer } = require("./local-proxy.cjs");
+const { createVideoTranscoder } = require("./media/video-transcoder.cjs");
 const {
-    checkGithubReleaseUpdate,
+    createMediaRepository,
+    detectLegacyPortableMigration,
     ensureDir,
     ensureInitialConfigFiles,
     getBundledResourceDir,
-    installAgentSkillFiles,
+    handleMediaProtocolRequest,
+    serveLocalFileProtocolRequest,
     readJsonSafe,
+    readPendingDataDirMigration,
     resolveDataDir,
-    saveCustomDataDirPointer,
-    writeJsonSafe,
 } = require("./config-storage.cjs");
+const { runStartupMigrationWithSplash } = require("./main/migration-splash.cjs");
+const { registerIpcHandlers } = require("./main/ipc-handlers.cjs");
+const {
+    runBatchImportZips,
+    runSmokeCheck,
+    runStorageSmokeVerify,
+    runStorageSmokeWrite,
+} = require("./main/automation-runners.cjs");
+
+const isSmokeTest = process.argv.includes("--smoke-test");
+const isStorageSmokeWrite = process.argv.includes("--smoke-storage-write");
+const isStorageSmokeVerify = process.argv.includes("--smoke-storage-verify");
+const importZipsArg = process.argv.find((arg) => arg.startsWith("--import-zips="));
+const importZipsTarget = importZipsArg
+    ? importZipsArg.slice("--import-zips=".length).replace(/^["']|["']$/g, "").trim()
+    : "";
+const isAutomationRun = isSmokeTest || isStorageSmokeWrite || isStorageSmokeVerify || Boolean(importZipsTarget);
+if (!isAutomationRun) {
+    const gotSingleInstanceLock = app.requestSingleInstanceLock();
+    if (!gotSingleInstanceLock) {
+        app.quit();
+        return;
+    }
+}
 
 const projectRoot = path.resolve(__dirname, "..");
 const appVersion = (() => {
@@ -33,11 +58,13 @@ const appDataDir = app.getPath("appData");
 const documentsDir = app.getPath("documents");
 const dataDir = resolveDataDir({
     envDataDir: process.env.QIGUANG_DATA_DIR,
+    envPortable: process.env.QIGUANG_PORTABLE,
     appDataDir,
     documentsDir,
     execPath: process.execPath,
     isPackaged: app.isPackaged,
     projectRoot,
+    deferMigration: true,
 });
 
 // Must be called before app.whenReady() so IndexedDB & localStorage persist inside dataDir
@@ -57,16 +84,52 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 const bundledRoot = getBundledResourceDir(app.isPackaged, process.resourcesPath, projectRoot);
-const { configDir, projectsDir, agentExportsDir, channelsFile, updateFile, agentMcpFile } = ensureInitialConfigFiles(dataDir, bundledRoot);
+const {
+    configDir,
+    projectsDir,
+    mediaDir,
+    stateDir,
+    assistantDir,
+    agentExportsDir,
+    channelsFile,
+    updateFile,
+    agentMcpFile,
+    userPreferencesFile,
+} = ensureInitialConfigFiles(dataDir, bundledRoot);
+let mediaRepo = createMediaRepository(mediaDir);
+const outboundCacheDir = ensureDir(path.join(dataDir, "cache", "outbound-media"));
+const videoTranscoder = createVideoTranscoder({
+    cacheDir: outboundCacheDir,
+    getMediaRepo: () => mediaRepo,
+});
 const stdioScriptPath = path.join(bundledRoot, "scripts", "qiguang-mcp-stdio.mjs");
 const skillDirPath = path.join(bundledRoot, "skills", "qiguang-canvas");
 
 let proxyInfo = null;
 let mainWindow = null;
+let migrationSplashWindow = null;
 let agentMcpManager = null;
 let rendererBridgeReady = false;
+let rendererCloseHandlerReady = false;
+let allowWindowClose = false;
+let closeFlushPending = false;
 const rendererBridgeWaiters = [];
 const pendingAgentRequests = new Map();
+const pendingCloseRequests = new Map();
+
+if (!isAutomationRun) {
+    app.on("second-instance", () => {
+        const targetWin = mainWindow && !mainWindow.isDestroyed()
+            ? mainWindow
+            : migrationSplashWindow && !migrationSplashWindow.isDestroyed()
+                ? migrationSplashWindow
+                : null;
+        if (!targetWin) return;
+        if (targetWin.isMinimized()) targetWin.restore();
+        targetWin.show();
+        targetWin.focus();
+    });
+}
 
 function readChannelsConfigSync() {
     const current = readJsonSafe(channelsFile);
@@ -75,7 +138,26 @@ function readChannelsConfigSync() {
     return fallback || { schemaVersion: 1, channels: [] };
 }
 
+function readUpdateConfigSync() {
+    const current = readJsonSafe(updateFile, {});
+    const defaults = readJsonSafe(path.join(bundledRoot, "config", "app-update.json"), {});
+    const curObj = current && typeof current === "object" ? current : {};
+    const defObj = defaults && typeof defaults === "object" ? defaults : {};
+    const pickText = (a, b) => (String(a || "").trim() ? String(a).trim() : String(b || "").trim());
+    return {
+        ...defObj,
+        ...curObj,
+        githubRepo: pickText(curObj.githubRepo, defObj.githubRepo),
+        fallbackDownloadUrl: pickText(curObj.fallbackDownloadUrl, defObj.fallbackDownloadUrl),
+        fallbackNotice: pickText(curObj.fallbackNotice, defObj.fallbackNotice),
+    };
+}
+
 function getRuntimeSnapshot() {
+    const savedPrefs = readJsonSafe(userPreferencesFile, null);
+    const initialPreferences = savedPrefs && typeof savedPrefs === "object" && savedPrefs.items && typeof savedPrefs.items === "object"
+        ? savedPrefs.items
+        : {};
     return {
         isDesktop: true,
         appName: "栖光画境",
@@ -84,61 +166,19 @@ function getRuntimeSnapshot() {
         dataDir,
         configDir,
         projectsDir,
+        mediaDir,
+        stateDir,
+        assistantDir,
         agentExportsDir,
         configFilePath: channelsFile,
         agentMcpFilePath: agentMcpFile,
+        mediaUrlPrefix: "qiguang://media/",
+        initialPreferences,
+        isAutomationRun,
         initialChannelsConfig: readChannelsConfigSync(),
+        defaultUpdateConfig: readUpdateConfigSync(),
         agentMcpStatus: agentMcpManager ? agentMcpManager.getStatus() : null,
     };
-}
-
-function guessMimeTypeFromExt(filePath) {
-    const ext = path.extname(String(filePath || "")).toLowerCase();
-    const map = {
-        ".png": "image/png",
-        ".jpg": "image/jpeg",
-        ".jpeg": "image/jpeg",
-        ".webp": "image/webp",
-        ".gif": "image/gif",
-        ".bmp": "image/bmp",
-        ".avif": "image/avif",
-        ".svg": "image/svg+xml",
-        ".mp4": "video/mp4",
-        ".mov": "video/quicktime",
-        ".webm": "video/webm",
-        ".mkv": "video/x-matroska",
-        ".mp3": "audio/mpeg",
-        ".wav": "audio/wav",
-        ".ogg": "audio/ogg",
-        ".m4a": "audio/mp4",
-        ".aac": "audio/aac",
-        ".flac": "audio/flac",
-    };
-    return map[ext] || "application/octet-stream";
-}
-
-function extensionFromMimeType(mimeType) {
-    const clean = String(mimeType || "").split(";")[0].trim().toLowerCase();
-    const map = {
-        "image/png": ".png",
-        "image/jpeg": ".jpg",
-        "image/webp": ".webp",
-        "image/gif": ".gif",
-        "image/bmp": ".bmp",
-        "image/avif": ".avif",
-        "image/svg+xml": ".svg",
-        "video/mp4": ".mp4",
-        "video/quicktime": ".mov",
-        "video/webm": ".webm",
-        "audio/mpeg": ".mp3",
-        "audio/mp3": ".mp3",
-        "audio/wav": ".wav",
-        "audio/ogg": ".ogg",
-        "audio/mp4": ".m4a",
-        "audio/aac": ".aac",
-        "audio/flac": ".flac",
-    };
-    return map[clean] || ".bin";
 }
 
 function markRendererBridgeReady() {
@@ -218,10 +258,20 @@ function resolveWebAssetPath(requestUrl) {
     let pathname = decodeURIComponent(parsed.pathname || "/");
     if (pathname === "/") pathname = "/index.html";
     const candidate = path.resolve(distRoot, `.${pathname}`);
-    if (candidate.toLowerCase().startsWith(distRoot.toLowerCase()) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+    const distRootLower = distRoot.toLowerCase();
+    const candidateLower = candidate.toLowerCase();
+    const withinDistRoot = candidateLower === distRootLower || candidateLower.startsWith(`${distRootLower}${path.sep}`);
+    if (withinDistRoot && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
         return candidate;
     }
     return path.join(distRoot, "index.html");
+}
+
+function resolveAppWindowIcon() {
+    const iconPath = path.join(__dirname, "assets", "icon.png");
+    if (!fs.existsSync(iconPath)) return undefined;
+    const image = nativeImage.createFromPath(iconPath);
+    return image.isEmpty() ? undefined : image;
 }
 
 function createMainWindow() {
@@ -232,6 +282,7 @@ function createMainWindow() {
         minWidth: 1024,
         minHeight: 680,
         title: "栖光画境",
+        icon: resolveAppWindowIcon(),
         show: false,
         backgroundColor: "#141414",
         webPreferences: {
@@ -245,12 +296,107 @@ function createMainWindow() {
     });
 
     rendererBridgeReady = false;
-    win.webContents.on("did-start-loading", () => {
+    rendererCloseHandlerReady = false;
+    allowWindowClose = false;
+    closeFlushPending = false;
+    const rejectPendingAgentRequests = (reason) => {
+        for (const [reqId, pending] of pendingAgentRequests.entries()) {
+            pendingAgentRequests.delete(reqId);
+            pending.reject(new Error(reason));
+        }
+    };
+    win.webContents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
+        if (!isMainFrame || isInPlace) return;
         rendererBridgeReady = false;
+        rendererCloseHandlerReady = false;
+        rejectPendingAgentRequests("画布主页面正在重新加载，请稍后重试");
+    });
+    win.on("closed", () => {
+        rendererBridgeReady = false;
+        rendererCloseHandlerReady = false;
+        rejectPendingAgentRequests("画布窗口已关闭");
+    });
+
+    win.on("close", (event) => {
+        if (
+            allowWindowClose
+            || isAutomationRun
+            || !rendererCloseHandlerReady
+            || win.webContents.isDestroyed()
+            || win.webContents.isLoadingMainFrame()
+        ) {
+            return;
+        }
+        event.preventDefault();
+        if (closeFlushPending) return;
+        closeFlushPending = true;
+        const requestId = crypto.randomUUID();
+        const finishClose = async (payload) => {
+            closeFlushPending = false;
+            if (win.isDestroyed()) return;
+            if (payload && payload.ok === false) {
+                const res = await dialog.showMessageBox(win, {
+                    type: "warning",
+                    buttons: ["仍然关闭", "留在本页处理"],
+                    defaultId: 1,
+                    cancelId: 1,
+                    title: "本地保存未完成",
+                    message: "画布最后一次修改尚未成功写入本地磁盘",
+                    detail: String(payload.error || "直接关闭可能会丢失刚才修改的内容，建议留在本页重试保存或导出备份。"),
+                });
+                if (res.response === 0 && !win.isDestroyed()) {
+                    allowWindowClose = true;
+                    win.close();
+                }
+                return;
+            }
+            allowWindowClose = true;
+            win.close();
+        };
+        const timer = setTimeout(() => {
+            if (pendingCloseRequests.delete(requestId)) {
+                void finishClose({
+                    ok: false,
+                    timedOut: true,
+                    error: "本地保存等待超时（超过 6 秒），直接关闭可能会丢失刚修改的内容，建议留在本页确认保存状态。",
+                });
+            }
+        }, 6000);
+        pendingCloseRequests.set(requestId, (payload) => {
+            clearTimeout(timer);
+            void finishClose(payload);
+        });
+        try {
+            win.webContents.send("qiguang:prepare-window-close", { requestId });
+        } catch {
+            clearTimeout(timer);
+            pendingCloseRequests.delete(requestId);
+            closeFlushPending = false;
+            allowWindowClose = true;
+            win.close();
+        }
+    });
+
+    win.webContents.on("will-prevent-unload", (event) => {
+        if (allowWindowClose || isAutomationRun) {
+            event.preventDefault();
+            return;
+        }
+        const choice = dialog.showMessageBoxSync(win, {
+            type: "question",
+            buttons: ["仍然刷新", "留在当前画布"],
+            defaultId: 1,
+            cancelId: 1,
+            title: "正在保存画布",
+            message: "当前画布还有正在写入本地的修改，确定要立即刷新页面吗？",
+        });
+        if (choice === 0) {
+            event.preventDefault();
+        }
     });
 
     win.once("ready-to-show", () => {
-        if (!process.argv.includes("--smoke-test") && process.env.QIGUANG_HIDE_WINDOW !== "1") {
+        if (!isAutomationRun && process.env.QIGUANG_HIDE_WINDOW !== "1") {
             win.show();
         }
     });
@@ -271,251 +417,67 @@ function createMainWindow() {
     return win;
 }
 
-function registerIpcHandlers() {
-    ipcMain.on("qiguang:get-runtime-sync", (event) => {
-        event.returnValue = getRuntimeSnapshot();
-    });
-
-    ipcMain.handle("qiguang:read-channels-config", () => readChannelsConfigSync());
-
-    ipcMain.handle("qiguang:write-channels-config", (_event, manifest) => {
-        if (!manifest || typeof manifest !== "object" || !Array.isArray(manifest.channels)) {
-            throw new Error("无效的配置单数据");
-        }
-        writeJsonSafe(channelsFile, manifest);
-        return { ok: true, configFilePath: channelsFile };
-    });
-
-    ipcMain.handle("qiguang:import-config-dialog", async () => {
-        const result = await dialog.showOpenDialog(mainWindow, {
-            title: "选择模型与渠道配置单（JSON）",
-            properties: ["openFile"],
-            filters: [{ name: "配置单文件 (*.json)", extensions: ["json", "jsonc", "txt"] }],
-        });
-        if (result.canceled || !result.filePaths.length) {
-            return { canceled: true };
-        }
-        const filePath = result.filePaths[0];
-        const content = fs.readFileSync(filePath, "utf8");
-        return { canceled: false, filePath, fileName: path.basename(filePath), content };
-    });
-
-    ipcMain.handle("qiguang:export-config-dialog", async (_event, payload) => {
-        const result = await dialog.showSaveDialog(mainWindow, {
-            title: "导出脱敏配置单（已自动清空 API Key）",
-            defaultPath: payload?.defaultFileName || "栖光画境-渠道配置单（不含密钥）.json",
-            filters: [{ name: "JSON 配置单 (*.json)", extensions: ["json"] }],
-        });
-        if (result.canceled || !result.filePath) {
-            return { canceled: true };
-        }
-        fs.writeFileSync(result.filePath, String(payload?.jsonContent || "{}"), "utf8");
-        return { canceled: false, filePath: result.filePath };
-    });
-
-    ipcMain.handle("qiguang:test-channel", (_event, channel) => testChannelConnection(channel));
-
-    ipcMain.handle("qiguang:save-project-json", (_event, project) => {
-        if (!project || typeof project.id !== "string" || !project.id.trim()) return { ok: false };
-        const safeId = project.id.replace(/[^a-zA-Z0-9_-]/g, "_");
-        const target = path.join(projectsDir, `${safeId}.json`);
-        writeJsonSafe(target, project);
-        return { ok: true, filePath: target };
-    });
-
-    ipcMain.handle("qiguang:delete-project-json", (_event, projectId) => {
-        if (typeof projectId !== "string" || !projectId.trim()) return { ok: false };
-        const safeId = projectId.replace(/[^a-zA-Z0-9_-]/g, "_");
-        const target = path.join(projectsDir, `${safeId}.json`);
-        if (fs.existsSync(target)) fs.unlinkSync(target);
-        return { ok: true };
-    });
-
-    ipcMain.handle("qiguang:check-update", async (_event, overrideSettings) => {
-        const updateConfig = readJsonSafe(updateFile, {});
-        const channelsConfig = readChannelsConfigSync();
-        const mergedChannels = overrideSettings
-            ? { ...channelsConfig, updateSettings: { ...(channelsConfig?.updateSettings || {}), ...overrideSettings } }
-            : channelsConfig;
-        return checkGithubReleaseUpdate({
-            currentVersion: appVersion,
-            updateConfig,
-            channelsConfig: mergedChannels,
-        });
-    });
-
-    ipcMain.handle("qiguang:open-data-dir", async () => {
-        ensureDir(dataDir);
-        const err = await shell.openPath(dataDir);
-        return { ok: !err, error: err || "" };
-    });
-
-    ipcMain.handle("qiguang:open-config-dir", async () => {
-        ensureDir(configDir);
-        shell.showItemInFolder(channelsFile);
-        return { ok: true };
-    });
-
-    ipcMain.handle("qiguang:choose-data-dir", async () => {
-        const result = await dialog.showOpenDialog(mainWindow, {
-            title: "选择新的本地数据保存文件夹（更改后需重启软件生效）",
-            defaultPath: dataDir,
-            properties: ["openDirectory", "createDirectory"],
-        });
-        if (result.canceled || !result.filePaths.length) return { canceled: true };
-        const nextDir = result.filePaths[0];
-        saveCustomDataDirPointer(appDataDir, nextDir);
-        return { canceled: false, dataDir: nextDir, restartRequired: true };
-    });
-
-    ipcMain.handle("qiguang:open-external-url", async (_event, rawUrl) => {
-        const value = String(rawUrl || "").trim();
-        if (!/^https?:\/\//i.test(value)) return { ok: false };
-        await shell.openExternal(value);
-        return { ok: true };
-    });
-
-    ipcMain.on("qiguang:agent-bridge-ready", () => {
-        markRendererBridgeReady();
-    });
-
-    ipcMain.on("qiguang:agent-tool-response", (_event, payload) => {
-        if (!payload || !payload.requestId) return;
-        const pending = pendingAgentRequests.get(payload.requestId);
-        if (!pending) return;
-        pendingAgentRequests.delete(payload.requestId);
-        if (payload.error) {
-            pending.reject(new Error(String(payload.error)));
-        } else {
-            pending.resolve(payload.result);
-        }
-    });
-
-    ipcMain.handle("qiguang:get-agent-mcp-status", () => {
-        return agentMcpManager ? agentMcpManager.getStatus() : null;
-    });
-
-    ipcMain.handle("qiguang:update-agent-mcp-settings", async (_event, patch) => {
-        if (!agentMcpManager) return null;
-        return await agentMcpManager.updateSettings(patch);
-    });
-
-    ipcMain.handle("qiguang:install-agent-skill", async (_event, targetRootDirs) => {
-        const installedPaths = installAgentSkillFiles({
-            sourceSkillDir: skillDirPath,
-            homeDir: os.homedir(),
-            targetRootDirs: Array.isArray(targetRootDirs) ? targetRootDirs : undefined,
-        });
-        return { ok: true, installedPaths };
-    });
-
-    ipcMain.handle("qiguang:open-agent-skill-dir", async () => {
-        if (!fs.existsSync(skillDirPath)) return { ok: false, error: "未找到技能目录" };
-        const err = await shell.openPath(skillDirPath);
-        return { ok: !err, error: err || "" };
-    });
-
-    ipcMain.handle("qiguang:agent-read-local-file", async (_event, rawPath) => {
-        const filePath = path.resolve(String(rawPath || "").trim());
-        if (!filePath || !fs.existsSync(filePath)) {
-            throw new Error(`找不到本地文件：${rawPath}`);
-        }
-        const stat = fs.statSync(filePath);
-        if (!stat.isFile()) {
-            throw new Error(`目标路径不是有效文件：${rawPath}`);
-        }
-        if (stat.size > 200 * 1024 * 1024) {
-            throw new Error("单个文件超过 200MB 上限");
-        }
-        const buf = fs.readFileSync(filePath);
-        return {
-            ok: true,
-            filePath,
-            fileName: path.basename(filePath),
-            mimeType: guessMimeTypeFromExt(filePath),
-            bytes: buf.length,
-            bufferBase64: buf.toString("base64"),
-        };
-    });
-
-    ipcMain.handle("qiguang:agent-export-media-file", async (_event, payload) => {
-        const bytesBase64 = String(payload?.bytesBase64 || "");
-        if (!bytesBase64) throw new Error("媒体内容为空");
-        const buf = Buffer.from(bytesBase64, "base64");
-        const mimeType = String(payload?.mimeType || "application/octet-stream");
-        const ext = extensionFromMimeType(mimeType);
-        const requestedDir = typeof payload?.outputDir === "string" && payload.outputDir.trim()
-            ? path.resolve(payload.outputDir.trim())
-            : agentExportsDir;
-        ensureDir(requestedDir);
-        const rawStem = String(payload?.suggestedName || `qiguang-${Date.now()}`)
-            .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_")
-            .replace(/\.[a-z0-9]{1,8}$/i, "")
-            .slice(0, 80) || "export";
-        let targetFile = path.join(requestedDir, `${rawStem}${ext}`);
-        let counter = 1;
-        while (fs.existsSync(targetFile)) {
-            targetFile = path.join(requestedDir, `${rawStem}-${counter}${ext}`);
-            counter += 1;
-        }
-        fs.writeFileSync(targetFile, buf);
-        return {
-            ok: true,
-            localFilePath: targetFile,
-            bytes: buf.length,
-            mimeType,
-        };
-    });
-}
-
-async function runSmokeCheck(win) {
-    win.webContents.once("did-finish-load", async () => {
-        try {
-            let probe = null;
-            for (let i = 0; i < 30; i += 1) {
-                await new Promise((r) => setTimeout(r, 300));
-                probe = await win.webContents.executeJavaScript(`(() => ({
-                    href: location.href,
-                    title: document.title,
-                    hasDesktopApi: Boolean(window.desktopApi && window.desktopApi.isDesktop),
-                    bodyLength: (document.body.innerText || "").trim().length,
-                    bodyPreview: (document.body.innerText || "").trim().slice(0, 160)
-                }))()`);
-                if (probe && probe.bodyLength > 0) break;
-            }
-            const bodyPreview = String(probe?.bodyPreview || "");
-            const mcpStatus = agentMcpManager ? agentMcpManager.getStatus() : null;
-            const report = {
-                ...probe,
-                dataDir,
-                configFileExists: fs.existsSync(channelsFile),
-                hasNoLoginBlock: !bodyPreview.includes("暂时无法确认登录状态") && !bodyPreview.includes("暂时无法连接账号服务"),
-                proxyBaseUrl: proxyInfo?.proxyBaseUrl || "",
-                agentMcpUrl: mcpStatus?.mcpUrl || "",
-                agentMcpRunning: Boolean(mcpStatus?.running),
-            };
-            if (process.env.QIGUANG_SMOKE_OUT) {
-                fs.writeFileSync(process.env.QIGUANG_SMOKE_OUT, JSON.stringify(report, null, 2), "utf8");
-            }
-            console.log("SMOKE_TEST_RESULT=" + JSON.stringify(report));
-            app.exit(report.hasDesktopApi && report.bodyLength > 0 && report.configFileExists && report.hasNoLoginBlock ? 0 : 1);
-        } catch (error) {
-            if (process.env.QIGUANG_SMOKE_OUT) {
-                fs.writeFileSync(process.env.QIGUANG_SMOKE_OUT, JSON.stringify({ error: String(error) }), "utf8");
-            }
-            console.error("SMOKE_TEST_FAILED", error);
-            app.exit(1);
-        }
-    });
-}
-
 app.whenReady().then(async () => {
+    const pendingMigration = !process.env.QIGUANG_DATA_DIR
+        ? (readPendingDataDirMigration(appDataDir)
+            || detectLegacyPortableMigration({
+                appDataDir,
+                dataDir,
+                execPath: process.execPath,
+                isPackaged: app.isPackaged,
+                envDataDir: process.env.QIGUANG_DATA_DIR,
+                envPortable: process.env.QIGUANG_PORTABLE,
+            }))
+        : null;
+    if (pendingMigration) {
+        await runStartupMigrationWithSplash(pendingMigration, {
+            isAutomationRun,
+            appDataDir,
+            dataDir,
+            bundledRoot,
+            resolveAppWindowIcon,
+            setMigrationSplashWindow: (win) => {
+                migrationSplashWindow = win;
+            },
+        });
+        mediaRepo = createMediaRepository(mediaDir);
+    }
+
     protocol.handle("qiguang", (request) => {
+        try {
+            const parsed = new URL(request.url);
+            const host = parsed.hostname.toLowerCase();
+            if (host === "media") {
+                const rawKey = decodeURIComponent(parsed.pathname.replace(/^\/+/, ""));
+                return handleMediaProtocolRequest(request, mediaRepo, rawKey);
+            }
+            if (host === "outbound-cache") {
+                const cacheName = decodeURIComponent(parsed.pathname.replace(/^\/+/, ""));
+                const targetPath = videoTranscoder.resolveOutboundCacheFilePath(cacheName);
+                const st = targetPath ? fs.statSync(targetPath, { throwIfNoEntry: false }) : null;
+                if (!st || !st.isFile()) {
+                    return serveLocalFileProtocolRequest(request, null);
+                }
+                return serveLocalFileProtocolRequest(request, {
+                    filePath: targetPath,
+                    mimeType: "video/mp4",
+                    bytes: st.size,
+                });
+            }
+            if (host === "app" && parsed.pathname.startsWith("/__media__/")) {
+                const rawKey = decodeURIComponent(parsed.pathname.slice("/__media__/".length));
+                return handleMediaProtocolRequest(request, mediaRepo, rawKey);
+            }
+        } catch {
+            // Fall back to static asset serving
+        }
         const filePath = resolveWebAssetPath(request.url);
         return net.fetch(pathToFileURL(filePath).toString());
     });
 
-    proxyInfo = await startLocalProxyServer();
+    proxyInfo = await startLocalProxyServer({
+        fetchImpl: (url, init) => net.fetch(url, init),
+    });
     agentMcpManager = createAgentMcpServerManager({
         agentMcpFile,
         dispatchTool: dispatchAgentToolToRenderer,
@@ -523,11 +485,48 @@ app.whenReady().then(async () => {
         skillDirPath,
     });
     await agentMcpManager.start();
-    registerIpcHandlers();
+    registerIpcHandlers({
+        appVersion,
+        appDataDir,
+        dataDir,
+        configDir,
+        projectsDir,
+        stateDir,
+        assistantDir,
+        agentExportsDir,
+        channelsFile,
+        updateFile,
+        userPreferencesFile,
+        skillDirPath,
+        getMainWindow: () => mainWindow,
+        getMediaRepo: () => mediaRepo,
+        getVideoTranscoder: () => videoTranscoder,
+        getAgentMcpManager: () => agentMcpManager,
+        getRuntimeSnapshot,
+        readChannelsConfigSync,
+        readUpdateConfigSync,
+        markRendererBridgeReady,
+        setRendererCloseHandlerReady: (val) => {
+            rendererCloseHandlerReady = val;
+        },
+        pendingAgentRequests,
+        pendingCloseRequests,
+    });
     mainWindow = createMainWindow();
 
-    if (process.argv.includes("--smoke-test")) {
-        await runSmokeCheck(mainWindow);
+    if (importZipsTarget) {
+        await runBatchImportZips(mainWindow, importZipsTarget, { dataDir });
+    } else if (isStorageSmokeWrite) {
+        await runStorageSmokeWrite(mainWindow);
+    } else if (isStorageSmokeVerify) {
+        await runStorageSmokeVerify(mainWindow);
+    } else if (isSmokeTest) {
+        await runSmokeCheck(mainWindow, {
+            dataDir,
+            channelsFile,
+            getProxyInfo: () => proxyInfo,
+            getAgentMcpManager: () => agentMcpManager,
+        });
     }
 });
 

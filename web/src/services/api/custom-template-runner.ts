@@ -14,7 +14,13 @@ export type TemplateVariables = {
     count: number;
     seconds: number;
     resolution: string;
+    videoMode: string;
     generateAudio: boolean;
+    audio: boolean;
+    enableAudio: boolean;
+    withAudio: boolean;
+    sound: "on" | "off";
+    soundOnOff: "on" | "off";
     watermark: boolean;
     images: string[];
     firstImage: string;
@@ -222,6 +228,9 @@ export async function runCustomModelTemplate(args: {
     const secondImage = args.vars.secondImage ?? images[1] ?? "";
     const firstImageBase64 = firstImage.startsWith("data:") ? firstImage.split(",", 2)[1] || "" : "";
 
+    const generateAudio = args.vars.generateAudio ?? true;
+    const soundOnOff: "on" | "off" = generateAudio ? "on" : "off";
+
     const vars: Record<string, unknown> = {
         prompt: args.vars.prompt || "",
         model: modelName,
@@ -234,7 +243,13 @@ export async function runCustomModelTemplate(args: {
         count: args.vars.count ?? 1,
         seconds: args.vars.seconds ?? 5,
         resolution: args.vars.resolution || "720p",
-        generateAudio: args.vars.generateAudio ?? true,
+        videoMode: args.vars.videoMode || "frames",
+        generateAudio,
+        audio: args.vars.audio ?? generateAudio,
+        enableAudio: args.vars.enableAudio ?? generateAudio,
+        withAudio: args.vars.withAudio ?? generateAudio,
+        sound: args.vars.sound ?? soundOnOff,
+        soundOnOff: args.vars.soundOnOff ?? soundOnOff,
         watermark: args.vars.watermark ?? false,
         images,
         firstImage,
@@ -297,6 +312,7 @@ export async function runCustomModelTemplate(args: {
     const failedValues = new Set((template.poll.failedValues || ["failed", "fail", "error", "cancelled", "canceled", "rejected"]).map((v) => v.toLowerCase()));
     const deadline = Date.now() + timeoutMs;
 
+    let consecutivePollErrors = 0;
     for (;;) {
         signal?.throwIfAborted();
         const pollMethod = (template.poll.method || "GET").toUpperCase() as "GET" | "POST";
@@ -316,9 +332,17 @@ export async function runCustomModelTemplate(args: {
                 signal,
             });
             pollData = pollRes.data;
+            consecutivePollErrors = 0;
         } catch (error) {
             if (axios.isCancel(error) || signal?.aborted) throw error;
-            throw new Error(readHttpErrorDetail(error, "查询异步任务进度失败"));
+            const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+            const permanent = status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429;
+            consecutivePollErrors += 1;
+            if (permanent || consecutivePollErrors >= 4 || Date.now() >= deadline) {
+                throw new Error(readHttpErrorDetail(error, "查询异步任务进度失败"));
+            }
+            await delay(intervalMs, signal);
+            continue;
         }
 
         const statusRaw = extractFirstByPath(pollData, template.poll.statusPath).toLowerCase();

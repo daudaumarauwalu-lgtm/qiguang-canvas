@@ -3,6 +3,7 @@ import { Button } from "antd";
 import { LoaderCircle } from "lucide-react";
 
 import type { GenerationCreditQuoteState } from "@/hooks/use-generation-credit-quote";
+import { formatQiguangPrice } from "@/lib/qiguang-relay-preset";
 
 export type GenerationCreditQuoteButtonProps = {
     quote: GenerationCreditQuoteState;
@@ -66,7 +67,12 @@ export function generationCreditQuoteButtonText(
     mode: GenerationCreditQuoteButtonProps["mode"],
 ) {
     if (mode !== "image" && mode !== "video" && mode !== "audio") return "生成";
-    if (quote.status === "available") return `${quote.totalCredits.toLocaleString("zh-CN")} 积分`;
+    if (quote.status === "available") {
+        if (typeof quote.currencyAmount === "number" && Number.isFinite(quote.currencyAmount)) {
+            return `生成 ${formatQiguangPrice(quote.currencyAmount, quote.currencySymbol || "¥")}`;
+        }
+        return `${quote.totalCredits.toLocaleString("zh-CN")} 积分`;
+    }
     if (quote.status === "loading") return "计算中";
     if (quote.status === "unavailable") {
         if (quote.code === "LIGHT_CREDIT_QUOTE_UNAVAILABLE") return "价格暂不可用";

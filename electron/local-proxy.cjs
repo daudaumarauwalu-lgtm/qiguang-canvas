@@ -26,42 +26,85 @@ const SKIP_REQUEST_HEADERS = new Set([
 
 const SKIP_RESPONSE_HEADERS = new Set([
     "content-encoding",
-    "content-length",
     "transfer-encoding",
     "connection",
     "keep-alive",
 ]);
 
-function readBody(req) {
+const MAX_BUFFERED_REQUEST_BYTES = 16 * 1024 * 1024;
+const MAX_UPLOAD_BODY_BYTES = 250 * 1024 * 1024;
+
+function readBody(req, maxBytes = MAX_UPLOAD_BODY_BYTES) {
     return new Promise((resolve, reject) => {
         const chunks = [];
-        req.on("data", (chunk) => chunks.push(chunk));
-        req.on("end", () => resolve(Buffer.concat(chunks)));
-        req.on("error", reject);
+        let total = 0;
+        let settled = false;
+        const fail = (err) => {
+            if (settled) return;
+            settled = true;
+            reject(err);
+        };
+        req.on("data", (chunk) => {
+            total += chunk.length;
+            if (total > maxBytes) {
+                req.destroy();
+                fail(Object.assign(new Error("请求体超过大小限制"), { statusCode: 413 }));
+                return;
+            }
+            chunks.push(chunk);
+        });
+        req.on("end", () => {
+            if (settled) return;
+            settled = true;
+            resolve(Buffer.concat(chunks));
+        });
+        req.on("aborted", () => fail(Object.assign(new Error("客户端中断了请求上传"), { name: "AbortError" })));
+        req.on("error", fail);
     });
 }
 
 function parseProxyTarget(rawUrl, expectedToken) {
-    const clean = (rawUrl || "/").split("?")[0] === rawUrl ? rawUrl : rawUrl;
+    const clean = rawUrl || "/";
     const prefix = `/proxy/${expectedToken}/`;
     if (!clean || !clean.startsWith(prefix)) return "";
     const rest = clean.slice(prefix.length);
     let target = rest;
-    try {
-        target = decodeURI(rest);
-    } catch {
-        // Keep raw form when percent-encoding is already partial
+    // Only decode if the scheme itself was percent-encoded (e.g. https%3A%2F%2F...);
+    // never decodeURI() arbitrary presigned query strings (which corrupts %25 signatures).
+    if (/^https?%3a/i.test(rest)) {
+        try {
+            target = decodeURIComponent(rest);
+        } catch {
+            // Keep raw form when percent-encoding is already partial
+        }
     }
     target = target.replace(/^(https?:)\/*/i, "$1//");
     return /^https?:\/\/[^/]/i.test(target) ? target : "";
 }
 
-function buildUpstreamHeaders(req) {
+function buildUpstreamHeaders(req, options = {}) {
     const headers = {};
+    const lowerToKey = new Map();
+    const setCaseInsensitive = (rawKey, rawVal) => {
+        const key = String(rawKey || "").trim();
+        if (!key) return;
+        const lower = key.toLowerCase();
+        const prevKey = lowerToKey.get(lower);
+        if (prevKey && prevKey !== key) {
+            delete headers[prevKey];
+        }
+        lowerToKey.set(lower, key);
+        headers[key] = rawVal;
+    };
+
     for (const [key, value] of Object.entries(req.headers)) {
         const lower = key.toLowerCase();
+        if (lower === "content-length" && options.preserveContentLength && value !== undefined) {
+            setCaseInsensitive(key, Array.isArray(value) ? value.join(", ") : value);
+            continue;
+        }
         if (SKIP_REQUEST_HEADERS.has(lower) || value === undefined) continue;
-        headers[key] = Array.isArray(value) ? value.join(", ") : value;
+        setCaseInsensitive(key, Array.isArray(value) ? value.join(", ") : value);
     }
 
     const extraEncoded = req.headers["x-qiguang-extra-headers"];
@@ -71,7 +114,7 @@ function buildUpstreamHeaders(req) {
             if (decoded && typeof decoded === "object" && !Array.isArray(decoded)) {
                 for (const [k, v] of Object.entries(decoded)) {
                     if (typeof k === "string" && k.trim() && v !== undefined && v !== null) {
-                        headers[k.trim()] = String(v);
+                        setCaseInsensitive(k, String(v));
                     }
                 }
             }
@@ -84,9 +127,12 @@ function buildUpstreamHeaders(req) {
 
 function buildResponseHeaders(upstream) {
     const headers = { ...CORS_HEADERS };
+    const contentEncoding = String(upstream.headers.get("content-encoding") || "").trim().toLowerCase();
+    const skipCompressedContentLength = Boolean(contentEncoding && contentEncoding !== "identity");
     upstream.headers.forEach((value, key) => {
         const lower = key.toLowerCase();
         if (SKIP_RESPONSE_HEADERS.has(lower) || lower.startsWith("access-control-")) return;
+        if (lower === "content-length" && skipCompressedContentLength) return;
         headers[key] = value;
     });
     return headers;
@@ -101,6 +147,39 @@ function normalizeBaseUrl(baseUrl) {
     return String(baseUrl || "").trim().replace(/\/+$/, "");
 }
 
+function isLoopbackTargetUrl(rawUrl) {
+    try {
+        const host = new URL(rawUrl).hostname.toLowerCase();
+        return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+    } catch {
+        return false;
+    }
+}
+
+const RESTRICTED_CHROMIUM_FETCH_HEADERS = new Set(["cookie", "cookie2", "origin", "referer", "host"]);
+
+function hasRestrictedChromiumHeaders(headersObj) {
+    if (!headersObj || typeof headersObj !== "object") return false;
+    for (const key of Object.keys(headersObj)) {
+        if (RESTRICTED_CHROMIUM_FETCH_HEADERS.has(String(key).toLowerCase())) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function selectProxyFetch(customFetchImpl, targetUrl, fetchInit, shouldStreamUpload) {
+    if (
+        typeof customFetchImpl === "function" &&
+        !shouldStreamUpload &&
+        !isLoopbackTargetUrl(targetUrl) &&
+        !hasRestrictedChromiumHeaders(fetchInit?.headers)
+    ) {
+        return customFetchImpl;
+    }
+    return fetch;
+}
+
 function joinChannelUrl(baseUrl, pathOrUrl) {
     const raw = String(pathOrUrl || "").trim();
     if (/^https?:\/\//i.test(raw)) return raw;
@@ -113,7 +192,7 @@ function joinChannelUrl(baseUrl, pathOrUrl) {
     return `${base}${cleanPath}`;
 }
 
-async function testChannelConnection(channel) {
+async function testChannelConnection(channel, options = {}) {
     const startedAt = Date.now();
     const baseUrl = normalizeBaseUrl(channel?.baseUrl);
     if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) {
@@ -121,7 +200,13 @@ async function testChannelConnection(channel) {
     }
 
     const apiKey = String(channel?.apiKey || "").trim();
-    const apiFormat = channel?.apiFormat === "gemini" ? "gemini" : channel?.apiFormat === "custom" ? "custom" : "openai";
+    const apiFormat = channel?.apiFormat === "gemini"
+        ? "gemini"
+        : channel?.apiFormat === "midjourney"
+            ? "midjourney"
+            : channel?.apiFormat === "custom"
+                ? "custom"
+                : "openai";
     const timeoutMs = Math.max(3000, Math.min(Number(channel?.timeoutMs) || 30000, 60000));
     const headers = { ...(channel?.headers && typeof channel.headers === "object" ? channel.headers : {}) };
 
@@ -132,6 +217,12 @@ async function testChannelConnection(channel) {
         targetUrl = joinChannelUrl(baseUrl, "/v1beta/models");
         if (apiKey && !headers["x-goog-api-key"] && !headers["X-Goog-Api-Key"]) {
             headers["x-goog-api-key"] = apiKey;
+        }
+    } else if (apiFormat === "midjourney") {
+        const mjRoot = baseUrl.replace(/\/v1$/i, "");
+        targetUrl = joinChannelUrl(mjRoot, "/mj/task/list-by-condition");
+        if (apiKey && !headers["mj-api-secret"] && !headers["Mj-Api-Secret"]) {
+            headers["mj-api-secret"] = apiKey;
         }
     } else {
         targetUrl = joinChannelUrl(baseUrl, "/v1/models");
@@ -145,7 +236,8 @@ async function testChannelConnection(channel) {
     const timer = setTimeout(() => controller.abort(new Error("TIMEOUT")), timeoutMs);
 
     try {
-        const res = await fetch(targetUrl, {
+        const testFetch = selectProxyFetch(options?.fetchImpl, targetUrl, { headers }, false);
+        const res = await testFetch(targetUrl, {
             method: "GET",
             headers,
             signal: controller.signal,
@@ -170,6 +262,15 @@ async function testChannelConnection(channel) {
             };
         }
         if (res.status === 404) {
+            if (apiFormat === "midjourney" && !channel?.testEndpoint) {
+                return {
+                    ok: true,
+                    status: res.status,
+                    latencyMs,
+                    message: `渠道地址已连通（耗时 ${latencyMs}ms）。Midjourney 专用异步通道无模型列表接口，可直接在图片节点使用`,
+                    models: [],
+                };
+            }
             return {
                 ok: false,
                 status: res.status,
@@ -225,8 +326,9 @@ async function testChannelConnection(channel) {
     }
 }
 
-async function startLocalProxyServer() {
+async function startLocalProxyServer(options = {}) {
     const token = crypto.randomBytes(16).toString("hex");
+    const customFetchImpl = typeof options?.fetchImpl === "function" ? options.fetchImpl : null;
     const server = http.createServer(async (req, res) => {
         if (req.method === "OPTIONS") {
             res.writeHead(204, CORS_HEADERS);
@@ -254,29 +356,72 @@ async function startLocalProxyServer() {
         });
 
         try {
-            const body = req.method === "GET" || req.method === "HEAD" ? undefined : await readBody(req);
-            const upstream = await fetch(target, {
+            const hasRequestBody = req.method !== "GET" && req.method !== "HEAD";
+            const contentLengthNum = Number(req.headers["content-length"]);
+            const shouldStreamUpload = hasRequestBody && (
+                (Number.isFinite(contentLengthNum) && contentLengthNum > MAX_BUFFERED_REQUEST_BYTES)
+                || (!Number.isFinite(contentLengthNum) && Boolean(req.headers["transfer-encoding"]))
+            );
+            const fetchInit = {
                 method: req.method,
-                headers: buildUpstreamHeaders(req),
-                body,
+                headers: buildUpstreamHeaders(req, { preserveContentLength: shouldStreamUpload && Number.isFinite(contentLengthNum) && contentLengthNum > 0 }),
                 redirect: "follow",
                 signal: controller.signal,
-            });
+            };
+            if (hasRequestBody) {
+                if (shouldStreamUpload) {
+                    fetchInit.body = Readable.toWeb(req);
+                    fetchInit.duplex = "half";
+                } else if (contentLengthNum !== 0) {
+                    fetchInit.body = await readBody(req);
+                }
+            }
+            const activeFetch = selectProxyFetch(customFetchImpl, target, fetchInit, shouldStreamUpload);
+            const upstream = await activeFetch(target, fetchInit);
             clearTimeout(timer);
             res.writeHead(upstream.status, buildResponseHeaders(upstream));
-            if (!upstream.body) {
+            if (req.method === "HEAD" || !upstream.body) {
+                if (upstream.body && typeof upstream.body.cancel === "function") {
+                    await upstream.body.cancel().catch(() => {});
+                }
                 res.end();
                 return;
             }
             const stream = Readable.fromWeb(upstream.body);
-            res.on("close", () => stream.destroy());
+            // Guard against silent mid-stream stalls without cutting off slow active downloads
+            let bodyIdleTimer = null;
+            const clearBodyIdleTimer = () => {
+                if (bodyIdleTimer) {
+                    clearTimeout(bodyIdleTimer);
+                    bodyIdleTimer = null;
+                }
+            };
+            const resetBodyIdleTimer = () => {
+                clearBodyIdleTimer();
+                bodyIdleTimer = setTimeout(() => {
+                    stream.destroy(new Error("PROXY_UPSTREAM_TIMEOUT"));
+                }, timeoutMs);
+            };
+            resetBodyIdleTimer();
+            stream.on("data", resetBodyIdleTimer);
+            stream.on("end", clearBodyIdleTimer);
+            stream.on("close", clearBodyIdleTimer);
+            res.on("close", () => {
+                clearBodyIdleTimer();
+                if (!res.writableEnded) stream.destroy();
+            });
             stream.on("error", () => {
+                clearBodyIdleTimer();
                 if (!res.headersSent) sendJson(res, 502, { error: "上游响应流中断" });
                 else res.destroy();
             });
             stream.pipe(res);
         } catch (error) {
             clearTimeout(timer);
+            if (error?.statusCode === 413 && !res.headersSent) {
+                sendJson(res, 413, { error: error.message || "请求体过大" });
+                return;
+            }
             const isTimeout = error?.name === "AbortError" || String(error?.message || "").includes("PROXY_UPSTREAM_TIMEOUT");
             if (res.headersSent) {
                 res.destroy();
@@ -316,4 +461,6 @@ module.exports = {
     testChannelConnection,
     parseProxyTarget,
     buildUpstreamHeaders,
+    buildResponseHeaders,
+    selectProxyFetch,
 };

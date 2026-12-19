@@ -33,15 +33,28 @@ test("国内直连 GitHub 超时或不可达时不报错崩溃，友好返回备
     assert.match(result.fallbackNotice, /夸克网盘|群文件/);
 });
 
-test("发现 GitHub 新版本时正确提示版本号与备用下载地址", async () => {
+test("发现 GitHub 新版本时正确提取安装包与绿色版下载链接及备用地址", async () => {
     const server = http.createServer((req, res) => {
         if (req.url === "/repos/demo-owner/qiguang-canvas/releases/latest") {
             res.writeHead(200, { "content-type": "application/json" });
             res.end(
                 JSON.stringify({
                     tag_name: "v1.2.0",
+                    published_at: "2026-12-20T08:00:00Z",
                     html_url: "https://github.com/demo-owner/qiguang-canvas/releases/tag/v1.2.0",
                     body: "新增更多视频模板",
+                    assets: [
+                        {
+                            name: "qiguang-1.2.0-win-x64.exe",
+                            size: 125829120,
+                            browser_download_url: "https://github.com/demo-owner/qiguang-canvas/releases/download/v1.2.0/qiguang-1.2.0-win-x64.exe",
+                        },
+                        {
+                            name: "qiguang-1.2.0-win-x64.zip",
+                            size: 136314880,
+                            browser_download_url: "https://github.com/demo-owner/qiguang-canvas/releases/download/v1.2.0/qiguang-1.2.0-win-x64.zip",
+                        },
+                    ],
                 }),
             );
             return;
@@ -65,11 +78,61 @@ test("发现 GitHub 新版本时正确提示版本号与备用下载地址", asy
 
         assert.equal(result.status, "has-update");
         assert.equal(result.hasUpdate, true);
+        assert.equal(result.repo, "demo-owner/qiguang-canvas");
         assert.equal(result.latestVersion, "v1.2.0");
+        assert.equal(result.publishedAt, "2026-12-20T08:00:00Z");
+        assert.equal(result.installerName, "qiguang-1.2.0-win-x64.exe");
+        assert.equal(result.installerSize, 125829120);
+        assert.match(result.installerUrl, /\.exe$/);
+        assert.equal(result.portableName, "qiguang-1.2.0-win-x64.zip");
+        assert.match(result.portableUrl, /\.zip$/);
         assert.equal(result.fallbackDownloadUrl, "https://pan.example.com/s/qiguang");
         assert.match(result.message, /v1\.2\.0/);
     } finally {
         await new Promise((resolve) => server.close(resolve));
+    }
+});
+
+test("GitHub 仓库尚未发布 Release（404）时友好返回已是最新版本", async () => {
+    const result = await checkGithubReleaseUpdate({
+        currentVersion: "v1.0.0",
+        updateConfig: { githubRepo: "demo-owner/new-repo" },
+        fetchImpl: async () => ({ ok: false, status: 404 }),
+    });
+    assert.equal(result.status, "up-to-date");
+    assert.equal(result.hasUpdate, false);
+    assert.equal(result.repo, "demo-owner/new-repo");
+    assert.equal(result.htmlUrl, "https://github.com/demo-owner/new-repo/releases");
+});
+
+test("ensureInitialConfigFiles 为旧配置补全内置仓库地址且不覆盖用户自定义值", () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "qg-update-seed-"));
+    try {
+        const bundledRoot = path.join(tmpRoot, "bundled");
+        const dataDir = path.join(tmpRoot, "data");
+        fs.mkdirSync(path.join(bundledRoot, "config"), { recursive: true });
+        fs.mkdirSync(path.join(dataDir, "config"), { recursive: true });
+        fs.writeFileSync(
+            path.join(bundledRoot, "config", "app-update.json"),
+            JSON.stringify({ githubRepo: "official/qiguang-canvas", fallbackNotice: "官方备用提示" }),
+        );
+
+        // 空 githubRepo 自动补全
+        const updatePath = path.join(dataDir, "config", "app-update.json");
+        fs.writeFileSync(updatePath, JSON.stringify({ githubRepo: "", fallbackNotice: "" }));
+        ensureInitialConfigFiles(dataDir, bundledRoot);
+        const seeded = JSON.parse(fs.readFileSync(updatePath, "utf8"));
+        assert.equal(seeded.githubRepo, "official/qiguang-canvas");
+        assert.equal(seeded.fallbackNotice, "官方备用提示");
+
+        // 已有自定义 githubRepo 绝不覆盖
+        fs.writeFileSync(updatePath, JSON.stringify({ githubRepo: "custom/my-fork", fallbackNotice: "我的提示" }));
+        ensureInitialConfigFiles(dataDir, bundledRoot);
+        const preserved = JSON.parse(fs.readFileSync(updatePath, "utf8"));
+        assert.equal(preserved.githubRepo, "custom/my-fork");
+        assert.equal(preserved.fallbackNotice, "我的提示");
+    } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
 });
 

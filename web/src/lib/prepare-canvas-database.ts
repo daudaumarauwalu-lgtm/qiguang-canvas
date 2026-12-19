@@ -4,7 +4,7 @@ import { canvasDatabaseName } from "#canvas-database-scope";
 const stores = [
     "app_state", "canvas_assistant", "canvas_change_diagnostics_v1", "canvas_cloud_sync_v1",
     "canvas_original_cache", "generation_history", "generation_history_migrations", "image_files",
-    "image_generation_logs", "media_files", "video_generation_logs", "local-forage-detect-blob-support",
+    "image_generation_logs", "local_prompt_library", "media_files", "video_generation_logs", "local-forage-detect-blob-support",
 ];
 
 export let canvasDatabaseOpenError: unknown;

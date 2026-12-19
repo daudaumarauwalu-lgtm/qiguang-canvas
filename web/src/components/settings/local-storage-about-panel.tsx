@@ -1,16 +1,9 @@
 import { useState } from "react";
-import { Alert, App, Button, Input, Space } from "antd";
-import { FolderCog, FolderOpen, RefreshCw } from "lucide-react";
-
-import { APP_VERSION } from "@/constant/env";
-import { useVersionCheck } from "@/hooks/use-version-check";
-import { useConfigStore } from "@/stores/use-config-store";
+import { Alert, App, Button, Space } from "antd";
+import { FolderCog, FolderOpen } from "lucide-react";
 
 export function LocalStorageAboutPanel() {
     const { message } = App.useApp();
-    const updateSettings = useConfigStore((state) => state.updateSettings);
-    const updateUpdateSettings = useConfigStore((state) => state.updateUpdateSettings);
-    const { checking, updateResult, checkLatestRelease, openReleaseModal } = useVersionCheck();
     const [pendingDir, setPendingDir] = useState<string | null>(null);
 
     const runtime = typeof window !== "undefined" && window.desktopApi?.isDesktop ? window.desktopApi.getRuntimeInfo() : null;
@@ -56,7 +49,7 @@ export function LocalStorageAboutPanel() {
                                 type="info"
                                 showIcon
                                 message={`新数据目录已设为：${pendingDir}`}
-                                description="完全关闭并重新打开「栖光画境」后即会使用新目录。"
+                                description="完全关闭并重新打开「栖光画境」后即会使用新目录，并自动把现有的画布、素材与模型配置复制到新位置（原文件夹也会保留作备份）。"
                             />
                         )}
                     </>
@@ -68,57 +61,6 @@ export function LocalStorageAboutPanel() {
                         description="打包成桌面版打开后，这里会显示你电脑上的真实本地数据文件夹路径，并支持一键打开和更换存储盘符。"
                     />
                 )}
-            </div>
-
-            <div className="rounded-xl border border-current/15 p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                        <div className="text-sm font-semibold">软件版本与检查更新</div>
-                        <div className="text-xs opacity-70">当前版本：{APP_VERSION}</div>
-                    </div>
-                    <Space>
-                        <Button icon={<RefreshCw className="size-4" />} loading={checking} onClick={() => void checkLatestRelease(true)}>
-                            立即检查更新
-                        </Button>
-                        <Button onClick={openReleaseModal}>查看更新记录</Button>
-                    </Space>
-                </div>
-
-                {updateResult && (
-                    <Alert
-                        type={updateResult.status === "has-update" ? "success" : "info"}
-                        showIcon
-                        message={updateResult.message}
-                        description={updateResult.fallbackNotice}
-                    />
-                )}
-
-                <div className="grid grid-cols-1 gap-3 pt-1">
-                    <div>
-                        <div className="mb-1 text-xs opacity-70">GitHub 仓库地址（作者发布用，如 username/qiguang-canvas）</div>
-                        <Input
-                            value={updateSettings.githubRepo || ""}
-                            onChange={(e) => updateUpdateSettings({ githubRepo: e.target.value })}
-                            placeholder="例如：your-name/qiguang-huajing-desktop"
-                        />
-                    </div>
-                    <div>
-                        <div className="mb-1 text-xs opacity-70">国内备用网盘 / 群文件下载地址（直连 GitHub 较慢时提示给群友）</div>
-                        <Input
-                            value={updateSettings.fallbackDownloadUrl || ""}
-                            onChange={(e) => updateUpdateSettings({ fallbackDownloadUrl: e.target.value })}
-                            placeholder="例如：https://pan.quark.cn/s/..."
-                        />
-                    </div>
-                    <div>
-                        <div className="mb-1 text-xs opacity-70">更新提示附言</div>
-                        <Input
-                            value={updateSettings.fallbackNotice || ""}
-                            onChange={(e) => updateUpdateSettings({ fallbackNotice: e.target.value })}
-                            placeholder="如直接下载较慢，可前往群文件或备用网盘下载。"
-                        />
-                    </div>
-                </div>
             </div>
         </div>
     );

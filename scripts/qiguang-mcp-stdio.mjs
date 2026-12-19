@@ -79,8 +79,39 @@ async function forwardMessage(line) {
         if (sid) sessionId = sid;
         if (res.status === 202 || res.status === 204) return;
         const text = await res.text();
+        if (!res.ok) {
+            if (payload && typeof payload === "object" && "id" in payload && payload.id !== undefined) {
+                let reason = `HTTP ${res.status}`;
+                try {
+                    const parsedErr = text.trim() ? JSON.parse(text) : null;
+                    if (parsedErr && typeof parsedErr.error === "string" && parsedErr.error.trim()) {
+                        reason = parsedErr.error.trim();
+                    } else if (parsedErr?.error?.message) {
+                        reason = String(parsedErr.error.message);
+                    }
+                } catch {
+                    if (text.trim()) reason = `${reason}: ${text.trim().slice(0, 200)}`;
+                }
+                process.stdout.write(
+                    JSON.stringify({
+                        jsonrpc: "2.0",
+                        id: payload.id,
+                        error: {
+                            code: res.status === 401 || res.status === 403 ? -32001 : -32000,
+                            message: reason,
+                        },
+                    }) + "\n",
+                );
+            }
+            return;
+        }
         if (!text.trim()) return;
-        process.stdout.write(text.trim() + "\n");
+        try {
+            // Re-serialize to single line so embedded newlines never break NDJSON framing
+            process.stdout.write(JSON.stringify(JSON.parse(text)) + "\n");
+        } catch {
+            process.stdout.write(text.replace(/\r?\n/g, " ").trim() + "\n");
+        }
     } catch (error) {
         if (payload && typeof payload === "object" && "id" in payload && payload.id !== undefined) {
             process.stdout.write(
@@ -99,6 +130,7 @@ async function forwardMessage(line) {
     }
 }
 
+let forwardQueue = Promise.resolve();
 rl.on("line", (line) => {
-    void forwardMessage(line);
+    forwardQueue = forwardQueue.then(() => forwardMessage(line)).catch(() => {});
 });

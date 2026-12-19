@@ -9,6 +9,7 @@ import { computeMediaSize, inferMediaRatio, inferMediaScale, mediaRatioOptions, 
 import type { AiConfig } from "@/stores/use-config-store";
 import { usePlatformModelDirectory } from "@/hooks/use-platform-model-directory";
 import { imageLevelLabels, IMAGE_COUNT_MARKS, IMAGE_QUALITY_VALUES, imageParameterPatch, normalizeImageCount, selectImageModelParameters } from "@/lib/platform-model-parameters";
+import { resolveLocalImageModelParameters } from "@/lib/midjourney-local";
 import { matchRemoteModel } from "@/services/platform-model-directory";
 import { AspectRatioOptions } from "@/components/aspect-ratio-options";
 import { ParameterSlider } from "@/components/parameter-slider";
@@ -45,16 +46,19 @@ export function ImageSettingsPanel({ config, model: selectedModel, onConfigChang
     const targetModel = selectedModel || config.imageModel;
     const directory = usePlatformModelDirectory(config.channelMode === "remote");
     const matchedPlatformModel = matchRemoteModel(directory.models, targetModel, "image") || null;
-    const remoteView = config.channelMode === "remote" ? selectImageModelParameters(matchedPlatformModel || undefined, config) : null;
+    const localPlatformModel = config.channelMode !== "remote" ? resolveLocalImageModelParameters(config, targetModel) : undefined;
+    const effectivePlatformModel = config.channelMode === "remote" ? (matchedPlatformModel || undefined) : localPlatformModel;
+    const repairLocal = config.channelMode !== "remote" && Boolean(effectivePlatformModel);
+    const remoteView = effectivePlatformModel ? selectImageModelParameters(effectivePlatformModel, config, repairLocal) : null;
     const isSingleRemoteCount = remoteView?.countMarks.length === 1;
     const localCount = config.channelMode === "remote" ? 1 : normalizeImageCount(config.count);
     useEffect(() => {
         if (!synchronizeDefaults || !remoteView?.hasPublicConfig) return;
-        const patch = imageParameterPatch(matchedPlatformModel || undefined, config);
+        const patch = imageParameterPatch(effectivePlatformModel, config, repairLocal);
         for (const [key, value] of Object.entries(patch) as Array<[ImageSettingKey, string]>) {
             if (config[key] !== value) onConfigChange(key, value);
         }
-    }, [config, onConfigChange, matchedPlatformModel, remoteView?.hasPublicConfig, synchronizeDefaults]);
+    }, [config, onConfigChange, effectivePlatformModel, remoteView?.hasPublicConfig, repairLocal, synchronizeDefaults]);
     useEffect(() => {
         if (synchronizeDefaults && !remoteView?.hasPublicConfig && config.count !== String(localCount)) {
             if (config.channelMode === "local") onConfigChange("count", String(localCount));
@@ -67,7 +71,7 @@ export function ImageSettingsPanel({ config, model: selectedModel, onConfigChang
             <ImageSettingsTheme theme={theme}>
                 <div className={className} style={{ color: theme.node.text }}>
                     {showTitle ? <div className="text-lg font-semibold">{t("settingsPanels.image.title")}</div> : null}
-                    <RemoteDirectoryRefreshNotice status={directory.status} error={directory.error} onRetry={directory.retry} />
+                    {config.channelMode === "remote" ? <RemoteDirectoryRefreshNotice status={directory.status} error={directory.error} onRetry={directory.retry} /> : null}
                     {parameterNotice !== undefined ? parameterNotice : remoteView.invalidReason ? <div role="status" className="text-xs leading-5">{remoteView.invalidReason}</div> : null}
                     {remoteView.variants.length ? <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.version")}</SettingTitle> : null}
                     {remoteView.variants.length ? (
@@ -134,9 +138,16 @@ export function ImageSettingsPanel({ config, model: selectedModel, onConfigChang
     const localCountMarks = config.channelMode === "remote" ? [1] : IMAGE_COUNT_MARKS;
     const activeSize = config.size || "1:1";
     const selectedScale = inferMediaScale(activeSize);
-    const selectedRatio = inferMediaRatio(activeSize);
-    const selectScale = (scale: string) => onConfigChange("size", computeMediaSize(scale, selectedRatio === "auto" ? "1:1" : selectedRatio));
-    const selectRatio = (ratio: string) => onConfigChange("size", computeMediaSize(selectedScale === "auto" ? "1K" : selectedScale, ratio));
+    const selectedRatio = inferMediaRatio(activeSize, config.imageAspectRatio || "1:1");
+    const selectScale = (scale: string) => {
+        const ratio = selectedRatio === "auto" ? "1:1" : selectedRatio;
+        onConfigChange("size", computeMediaSize(scale, ratio));
+        onConfigChange("imageAspectRatio", selectedRatio === "auto" ? "auto" : ratio);
+    };
+    const selectRatio = (ratio: string) => {
+        onConfigChange("imageAspectRatio", ratio);
+        onConfigChange("size", computeMediaSize(selectedScale === "auto" ? "1K" : selectedScale, ratio));
+    };
 
     return (
         <ImageSettingsTheme theme={theme}>

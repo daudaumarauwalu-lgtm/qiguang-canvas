@@ -29,7 +29,7 @@ export function createCanvasNode(type: CanvasNodeTypeId, position: Position, met
 
 /** Persist the original's key, not its disposable display handle. Keep blob-only sources until stored. */
 export function durableMediaContent(storageKey: string | undefined, url: string | undefined) {
-    return !url || (storageKey && url.startsWith("blob:")) ? undefined : url;
+    return !url || (storageKey && (url.startsWith("blob:") || url.startsWith("qiguang:"))) ? undefined : url;
 }
 
 /** Copy the displayed original only, with fresh-node geometry and no task ownership. */
@@ -110,7 +110,7 @@ export function replaceAudioMetadata(metadata: CanvasNodeMetadata | undefined, a
 }
 
 function withoutMediaBinding(metadata: CanvasNodeMetadata | undefined) {
-    const { content: _content, storageKey: _storageKey, naturalWidth: _naturalWidth, naturalHeight: _naturalHeight, bytes: _bytes, mimeType: _mimeType, durationMs: _durationMs, ...rest } = metadata || {};
+    const { content: _content, storageKey: _storageKey, sourceVideoStorageKey: _sourceVideoStorageKey, naturalWidth: _naturalWidth, naturalHeight: _naturalHeight, bytes: _bytes, mimeType: _mimeType, durationMs: _durationMs, ...rest } = metadata || {};
     return { ...rest, generationHistoryRecordId: undefined, generationHistoryDetachedIdentity: undefined };
 }
 

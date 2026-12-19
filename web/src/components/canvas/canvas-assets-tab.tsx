@@ -12,6 +12,8 @@ import { toCanvasInsertPayload } from "@/lib/canvas/canvas-asset-insert";
 import { cn } from "@/lib/utils";
 import { uploadMediaFile } from "@/services/file-storage";
 import { assertCanvasMediaUploadSize } from "@/services/api/canvas-project-media";
+import { isDesktopMediaAvailable } from "@/services/desktop-media-storage";
+import { isAudioFile, isImageFile, isVideoFile } from "@/lib/canvas/canvas-generation-helpers";
 import { acquireImageDisplayUrl, uploadImage } from "@/services/image-storage";
 import { recordDurableOutput } from "@/services/generation-history-producers";
 import { useAssetStore, type Asset, type AssetKind } from "@/stores/use-asset-store";
@@ -109,7 +111,7 @@ export const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, theme }
     const previewAsset = selectedScope.current === account ? selectedImage : null;
     const original = useAssetOriginalPreview(previewAsset, account, !previewOpen, previewSession);
     const thumbnailSource = previewAsset ? accountAssetCardPreviewSource(previewAsset, account) : null;
-    const thumbnail = useCanvasMediaPreview({ storageKey: thumbnailSource?.storageKey, previewKey: thumbnailSource?.previewKey, fallback: thumbnailSource?.fallback, kind: "image", scope: account }, false);
+    const thumbnail = useCanvasMediaPreview({ storageKey: thumbnailSource?.storageKey, previewKey: thumbnailSource?.previewKey, fallback: thumbnailSource?.fallback, kind: "image", scope: account }, Boolean(previewOpen && thumbnailSource));
     const closePreview = () => {
         setPreviewOpen(false);
     };
@@ -158,7 +160,8 @@ export const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, theme }
         const rejected: string[] = [];
         try {
             for (const file of files) {
-                if (useUserStore.getState().user?.id) {
+                const currentUserId = useUserStore.getState().user?.id;
+                if (!isDesktopMediaAvailable() && currentUserId && currentUserId !== "local") {
                     try { await assertCanvasMediaUploadSize(file); }
                     catch (error) {
                         if (error instanceof Error && "code" in error && error.code === "CANVAS_MEDIA_UPLOAD_TOO_LARGE") {
@@ -168,7 +171,7 @@ export const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, theme }
                         throw error;
                     }
                 }
-                if (file.type.startsWith("image/")) {
+                if (isImageFile(file)) {
                     const image = await uploadImage(file);
                     await addAssetPersisted({
                         kind: "image",
@@ -190,7 +193,7 @@ export const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, theme }
                         mimeType: image.mimeType,
                     });
                     added += 1;
-                } else if (file.type.startsWith("video/")) {
+                } else if (isVideoFile(file)) {
                     const media = await uploadMediaFile(file, "video");
                     await addAssetPersisted({
                         kind: "video",
@@ -208,6 +211,27 @@ export const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, theme }
                         storageKey: media.storageKey,
                         width: media.width,
                         height: media.height,
+                        bytes: media.bytes,
+                        mimeType: media.mimeType,
+                        durationMs: media.durationMs,
+                    });
+                    added += 1;
+                } else if (isAudioFile(file)) {
+                    const media = await uploadMediaFile(file, "audio");
+                    await addAssetPersisted({
+                        kind: "audio",
+                        title: file.name || t("assets.kinds.audio"),
+                        coverUrl: "",
+                        tags: [],
+                        data: { url: media.url, storageKey: media.storageKey, bytes: media.bytes, mimeType: media.mimeType, durationMs: media.durationMs },
+                    }).persisted;
+                    await recordDurableOutput({
+                        status: "success",
+                        kind: "audio",
+                        origin: "upload",
+                        source: "assets-upload",
+                        title: file.name,
+                        storageKey: media.storageKey,
                         bytes: media.bytes,
                         mimeType: media.mimeType,
                         durationMs: media.durationMs,
@@ -253,7 +277,7 @@ export const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, theme }
                     <Plus className="size-3.5" />
                     {t("canvas.sidePanel.add")}
                 </button>
-                <input ref={fileInputRef} type="file" accept="image/*,video/*" multiple className="hidden" onChange={(e) => void handleFiles(e.target.files)} />
+                <input ref={fileInputRef} type="file" accept="image/*,video/*,audio/*" multiple className="hidden" onChange={(e) => void handleFiles(e.target.files)} />
             </div>
             {allTags.length ? (
                 <div className={`flex flex-wrap px-3 ${touch ? "gap-1 pb-1.5" : "gap-1.5 pb-2"}`}>

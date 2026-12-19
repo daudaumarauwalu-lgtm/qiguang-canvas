@@ -4,6 +4,7 @@ import { useCanvasEditorAccess } from "@/components/canvas/canvas-editor-access"
 import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { imageMetadata, replaceImageMetadata } from "@/lib/canvas/canvas-node-factory";
 import { nextStaggeredCanvasPosition } from "@/lib/canvas/canvas-node-placement";
+import { fitCanvasNodeToMedia } from "@/lib/canvas/canvas-node-size";
 import { useTranslation } from "react-i18next";
 import { App } from "antd";
 
@@ -75,7 +76,7 @@ export function usePluginHost(params: PluginHostParams) {
                 const references = toReferences(options?.references);
                 const result = references.length ? await requestEdit(config, prompt, references, { signal: options?.signal }) : await requestGeneration(config, prompt, { signal: options?.signal });
                 const images = await Promise.all(result.images.map(async (item) => {
-                    const image = await uploadImage(item.dataUrl, { signal: options?.signal });
+                    const image = await uploadImage(item.blob || item.dataUrl, { signal: options?.signal });
                     const displayUrl = image.url || item.dataUrl;
                     await recordDurableOutput({ status: "success", kind: "image", origin: "ai", source: "plugin-host", title: prompt.slice(0, 32), prompt, model: config.model, storageKey: image.storageKey, fallbackUrl: displayUrl, width: image.width, height: image.height, bytes: image.bytes, mimeType: image.mimeType });
                     return displayUrl;
@@ -183,7 +184,11 @@ export function usePluginHost(params: PluginHostParams) {
                     const title = options?.title || "全景截图";
                     const position = options?.position || nextStaggeredCanvasPosition({ x: source.position.x + source.width + 80, y: source.position.y }, nodesRef.current);
                     const id = nanoid();
-                    const { width, height } = NODE_DEFAULT_SIZE.image;
+                    const { width, height } = fitCanvasNodeToMedia(
+                        { ...NODE_DEFAULT_SIZE.image, position: { x: 0, y: 0 } },
+                        image.width,
+                        image.height,
+                    );
                     operation.commit(() => applyAgentOps([{ type: "add_node", id, nodeType: "image", title, position, width, height, metadata: { ...imageMetadata(image), generationHistoryRecordId: historyId } }]));
                     startCanvasLocalImageResult(image.storageKey);
                     return { id, content: image.url, storageKey: image.storageKey };
@@ -193,6 +198,12 @@ export function usePluginHost(params: PluginHostParams) {
                 } finally {
                     operation.dispose();
                 }
+            },
+            storeImage: async (input) => {
+                assertCanEdit();
+                const stored = await uploadImage(input);
+                assertCanEdit();
+                return stored;
             },
             ai: pluginAi,
             openPanel: (nodeId) => setDialogNodeId(nodeId),

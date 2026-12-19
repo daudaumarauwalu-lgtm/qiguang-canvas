@@ -8,13 +8,12 @@ import { useCopyText } from "@/hooks/use-copy-text";
 import { AccountAssetCardCover, AccountAssetDetailMedia } from "@/components/assets/account-asset-media";
 import { accountAssetContentPath } from "@/services/api/account-assets";
 import { formatBytes, readFileAsDataUrl } from "@/lib/image-utils";
-import { getMediaBlob } from "@/services/file-storage";
+import { acquireMediaDisplayUrl, getMediaBlob } from "@/services/file-storage";
 import { getImageBlob, uploadImage } from "@/services/image-storage";
 import { recordDurableOutput } from "@/services/generation-history-producers";
 import { cn } from "@/lib/utils";
 import { isAssetWriteConflictError, migrateLegacyAssetsToActiveAccount, readLegacyAssetState, useAssetStore, type Asset, type AssetKind, type ImageAsset } from "@/stores/use-asset-store";
 import { useUserStore } from "@/stores/use-user-store";
-import { useAccountAssetCloudSyncStatus } from "@/services/account-assets/account-asset-cloud-sync";
 import { assetMediaFileExtension, exportAssets, readAssetPackage } from "./asset-transfer";
 
 type AssetFormValues = {
@@ -43,7 +42,6 @@ export default function AssetsPage() {
     const assetFormRevision = useRef(0);
     const assets = useAssetStore((state) => state.assets);
     const accountId = useUserStore((state) => state.sessionStatus === "authenticated" ? state.user?.id || null : null);
-    const cloudSyncStatus = useAccountAssetCloudSyncStatus((state) => state.status);
     const addAssetPersisted = useAssetStore((state) => state.addAssetPersisted);
     const updateAssetPersisted = useAssetStore((state) => state.updateAssetPersisted);
     const removeAssetPersisted = useAssetStore((state) => state.removeAssetPersisted);
@@ -354,7 +352,6 @@ export default function AssetsPage() {
                     <div className="mx-auto max-w-5xl text-center">
                         <h1 className="text-4xl font-semibold tracking-tight text-stone-950 dark:text-stone-100">{t("assets.title")}</h1>
                         <p className="mt-3 text-sm text-stone-500 dark:text-stone-400">{t("assets.description")}</p>
-                        {accountId ? <Tag className="mt-3">{t(`assets.cloudSync.${cloudSyncStatus}`)}</Tag> : null}
                     </div>
 
                     <div className="mx-auto mt-8 w-full max-w-2xl">
@@ -730,7 +727,7 @@ function AssetDrawer({ asset, accountId, onClose, onCopy, onDownload }: { asset:
                         {asset.kind === "text" ? (
                             <Typography.Paragraph className="mt-2 whitespace-pre-wrap">{asset.data.content}</Typography.Paragraph>
                         ) : asset.kind === "audio" ? (
-                            <audio src={accountId ? accountAssetContentPath(asset.id) : asset.data.url} controls preload="metadata" className="mt-2 w-full" />
+                            <AssetDrawerAudioPlayer asset={asset} accountId={accountId} />
                         ) : (
                             <Typography.Text className="mt-2 block">
                                 {asset.data.width}x{asset.data.height} · {formatBytes(asset.data.bytes)} · {asset.data.mimeType}
@@ -759,6 +756,38 @@ function AssetDrawer({ asset, accountId, onClose, onCopy, onDownload }: { asset:
             ) : null}
         </Drawer>
     );
+}
+
+function AssetDrawerAudioPlayer({ asset, accountId }: { asset: Extract<Asset, { kind: "audio" }>; accountId: string | null }) {
+    const [localUrl, setLocalUrl] = useState(asset.data.url || "");
+    useEffect(() => {
+        if (accountId) return;
+        let cancelled = false;
+        let release = () => {};
+        const fallback = asset.data.url || "";
+        if (!asset.data.storageKey) {
+            setLocalUrl(fallback);
+            return;
+        }
+        void acquireMediaDisplayUrl(asset.data.storageKey, fallback)
+            .then((handle) => {
+                if (cancelled) {
+                    handle.release();
+                    return;
+                }
+                release = handle.release;
+                setLocalUrl(handle.url);
+            })
+            .catch(() => {
+                if (!cancelled) setLocalUrl(fallback);
+            });
+        return () => {
+            cancelled = true;
+            release();
+        };
+    }, [accountId, asset.data.storageKey, asset.data.url]);
+    const src = accountId ? accountAssetContentPath(asset.id) : localUrl;
+    return <audio src={src || undefined} controls preload="metadata" className="mt-2 w-full" />;
 }
 
 async function readAssetMediaBlob(asset: Extract<Asset, { kind: "image" | "video" | "audio" }>, accountId: string | null) {

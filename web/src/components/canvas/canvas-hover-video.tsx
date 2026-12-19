@@ -14,6 +14,8 @@ import { CanvasViewportContext } from "./canvas-viewport-context";
 import { CanvasVideoControls } from "./canvas-video-controls";
 
 import { pauseOtherCanvasMedia } from "./canvas-preview-policy";
+import { withLocalProxy } from "@/stores/use-config-store";
+import { retryBackgroundVideoDownload, useBackgroundVideoDownloadState } from "@/services/background-media-download";
 
 type Props = { hovered?: boolean; selected?: boolean; suspended?: boolean; tier?: 320 | 1600; storageKey?: string; previewKey?: string; resultIdentity?: string; src?: string; poster?: string; scope?: string; enabled: boolean; stopped?: boolean; onReady?: (ready: boolean) => void; nodeId?: string; onMetadata?: (width: number, height: number) => void; onExpand?: () => void };
 
@@ -90,13 +92,21 @@ export const CanvasHoverVideo = memo(function CanvasHoverVideo({ storageKey, pre
     const originalUrl = nativeUrl && failedNativeUrl !== nativeUrl ? nativeUrl : originalBase;
     const savedPreviewReady = originalUrl && poster && mediaPreviewFrameReady(canvasMediaPreviewCacheKey({ storageKey, previewKey, fallback: src, kind: "video", scope, tier }));
     const previewUrl = canvasMediaPreviewPath(originalBase || src, "video-preview") || "";
-    // A just-completed result can be playable before its preview is archived.
-    // Reuse the existing original fallback once, and retain it until a new
-    // source arrives instead of switching back to the failed preview on pause.
-    const hoverUrl = originalUrl && previewUrl === failedPreviewUrl ? originalUrl : previewUrl;
-    const explicitUrl = originalUrl ? savedPreviewReady && previewUrl !== failedPreviewUrl ? previewUrl || originalUrl : originalUrl
-        : storageKey ? "" : canvasMediaPreviewPath(src, "video-preview") || "";
+    const remoteStreamUrl = !storageKey && src
+        ? /^https?:\/\//i.test(src)
+            ? withLocalProxy(src)
+            : /^(blob:|data:|qiguang:)/i.test(src)
+                ? src
+                : ""
+        : "";
+    // A just-completed result can be playable before its preview or local archive
+    // finishes downloading. Stream the proxied URL immediately and hand off when ready.
+    const hoverUrl = (originalUrl && previewUrl === failedPreviewUrl ? originalUrl : previewUrl) || remoteStreamUrl;
+    const explicitUrl = (originalUrl
+        ? savedPreviewReady && previewUrl !== failedPreviewUrl ? previewUrl || originalUrl : originalUrl
+        : storageKey ? "" : canvasMediaPreviewPath(src, "video-preview") || "") || remoteStreamUrl;
     const directUrl = automatic ? hoverUrl : explicitUrl;
+    const bgDownload = useBackgroundVideoDownloadState(src, Boolean(storageKey));
     const [playback, dispatch] = useReducer(reduceCanvasVideoPlayback, { identity, directUrl }, createCanvasVideoPlaybackState);
     const defaultMuted = useCanvasPreferencesStore(state => state.videoDefaultMuted);
     const volume = useCanvasPreferencesStore(state => state.mediaVolume);
@@ -370,6 +380,37 @@ export const CanvasHoverVideo = memo(function CanvasHoverVideo({ storageKey, pre
             <CanvasVideoPoster key={identity} storageKey={storageKey} previewKey={previewKey} resultIdentity={identity} src={src} posterSrc={poster} scope={scope} tier={tier} enabled={enabled && !stopped} onReady={onCoverReady} />
         </div>
         {!playRequested && enabled && coverReady ? <button type="button" data-canvas-media-control aria-label="播放视频" className="canvas-video-touch-play absolute left-1/2 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 rounded-full bg-black/60 px-3 py-2 text-xs text-white" onPointerDown={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); requestPlayback(); }}><Play className="mr-1 inline size-4" fill="currentColor" />播放视频</button> : null}
+        {enabled && !stopped && !storageKey && bgDownload && bgDownload.status !== "completed" ? (
+            bgDownload.status === "error" ? (
+                <button
+                    type="button"
+                    data-canvas-media-control
+                    className="absolute right-2.5 top-2.5 z-20 flex items-center gap-1 rounded-full bg-red-950/80 px-2.5 py-1 text-[11px] font-medium text-red-200 backdrop-blur-sm transition hover:bg-red-900/90"
+                    title={bgDownload.error || "后台下载失败，点击重新下载到本地"}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        retryBackgroundVideoDownload(src);
+                    }}
+                >
+                    <RefreshCw className="size-3" />
+                    <span>缓存失败 · 点击重试</span>
+                </button>
+            ) : (
+                <div
+                    className="pointer-events-none absolute right-2.5 top-2.5 z-20 flex items-center gap-1.5 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-medium text-white/90 backdrop-blur-sm"
+                    title="视频已可在线预览，正在后台分段加速保存到本地"
+                >
+                    <span className="size-1.5 animate-pulse rounded-full bg-amber-400" />
+                    <span>
+                        {bgDownload.percent !== null
+                            ? `后台分段缓存 ${bgDownload.percent}%`
+                            : "后台准备缓存…"}
+                    </span>
+                </div>
+            )
+        ) : null}
         {enabled && playRequested && playback.status === "loading" && !displayed && !pending ? <span className="text-xs text-white/70">视频读取中…</span> : null}
         {enabled && !stopped && playback.status === "error" ? <button type="button" data-canvas-media-control className="absolute z-20 rounded-lg bg-black/70 px-3 py-2 text-xs text-white" onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); requestPlayback(); }}>重试播放</button> : null}
     </div>;

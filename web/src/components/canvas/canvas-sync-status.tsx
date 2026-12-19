@@ -1,4 +1,3 @@
-import { readHistoryPreservationDiagnostics } from "@/services/canvas-history-preservation-diagnostics";
 import { APP_LAYERS } from "@/lib/app-layers";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
@@ -11,7 +10,7 @@ import { useUserStore } from "@/stores/use-user-store";
 import { CanvasSaveTimingDiagnostics } from "./canvas-save-timing-diagnostics";
 import { canvasPopoverLayout } from "./canvas-popover-layout";
 
-export function CanvasSyncStatus({ label = "本地自动保存", onRetrySave, historyDiagnosticScope, ...input }: CanvasSyncStatusInput & { historyDiagnosticScope?: { accountId: string; projectId: string }; label?: string; onRetrySave?: () => Promise<void> }) {
+export function CanvasSyncStatus({ label = "本地自动保存", onRetrySave, lastSavedAt, ...input }: CanvasSyncStatusInput & { historyDiagnosticScope?: { accountId: string; projectId: string }; label?: string; lastSavedAt?: number; onRetrySave?: () => Promise<void> }) {
     const { t } = useTranslation();
     const timingAccountId = useUserStore(state => state.user?.id);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -96,7 +95,12 @@ export function CanvasSyncStatus({ label = "本地自动保存", onRetrySave, hi
                                   ? `本地保存遇到异常：${input.localSaveError}`
                                   : "画布内容与生成的图片、视频均自动保存在你的电脑本地数据目录中，断网也能随时打开查看和编辑。"}
                           </p>
-                          {model.recoveryAction === "retry-save" && onRetrySave && (
+                          {typeof lastSavedAt === "number" && lastSavedAt > 0 && (
+                              <p className="mt-1 opacity-70">
+                                  最近保存：{new Date(lastSavedAt).toLocaleTimeString("zh-CN", { hour12: false })}
+                              </p>
+                          )}
+                          {onRetrySave && (
                               <button
                                   type="button"
                                   disabled={retrying}
@@ -104,26 +108,16 @@ export function CanvasSyncStatus({ label = "本地自动保存", onRetrySave, hi
                                   className="mt-2 rounded px-1.5 py-1 font-medium underline decoration-dotted underline-offset-4 transition hover:bg-black/5 disabled:cursor-wait disabled:opacity-55 dark:hover:bg-white/10"
                                   onClick={() => void retrySave()}
                               >
-                                  {t(retrying ? "canvas.localSave.retrying" : "canvas.localSave.retry")}
+                                  {model.recoveryAction === "retry-save"
+                                      ? t(retrying ? "canvas.localSave.retrying" : "canvas.localSave.retry")
+                                      : retrying ? "正在保存…" : "立即手动保存 (Ctrl+S)"}
                               </button>
                           )}
                           <CanvasSaveTimingDiagnostics key={timingAccountId || "anonymous"} />
-                          {historyDiagnosticScope && <PreservationDiagnostics key={`${historyDiagnosticScope.accountId}:${historyDiagnosticScope.projectId}`} {...historyDiagnosticScope} />}
                       </section>,
                       document.body,
                   )
                 : null}
         </details>
     );
-}
-
-// Read on demand only. The log survives reload, but does not become save state.
-function PreservationDiagnostics({ accountId, projectId }: { accountId: string; projectId: string }) {
-    const [details, setDetails] = useState("正在读取…");
-    return <details className="mt-2 border-t pt-2" onToggle={event => {
-        if (!event.currentTarget.open) return;
-        void readHistoryPreservationDiagnostics(accountId, projectId).then(records => {
-            setDetails(records.length ? JSON.stringify(records, null, 2) : "本设备暂无原图核对失败记录");
-        }).catch(() => setDetails("本机诊断暂时无法读取，请保留当前页面"));
-    }}><summary className="cursor-pointer">原图核对记录</summary><pre className="mt-1 whitespace-pre-wrap break-all select-text">{details}</pre></details>;
 }

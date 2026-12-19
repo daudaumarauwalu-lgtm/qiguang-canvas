@@ -7,6 +7,7 @@ import { canvasMediaPreviewPath } from "@/services/canvas-media-preview-source";
 import type { Asset } from "@/stores/use-asset-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { useCanvasMediaPreview } from "@/components/canvas/use-canvas-media-preview";
+import { acquireMediaDisplayUrl } from "@/services/file-storage";
 
 type LoadingPolicy = "near-viewport" | "mounted";
 const PRELOAD_MARGIN = "480px 0px";
@@ -88,9 +89,37 @@ function AccountAssetImagePreview({ asset }: { asset: Extract<Asset, { kind: "im
 
 function AccountAssetVideoPreview({ asset }: { asset: Extract<Asset, { kind: "video" }> }) {
     const scope = useUserStore((state) => state.user?.id || "local");
-    const source = scope === "local" ? asset.data.url : accountAssetContentPath(asset.id);
-    const previewUrl = scope === "local" ? source : canvasMediaPreviewPath(source, "video-preview") || "";
+    const [localUrl, setLocalUrl] = useState(asset.data.url || "");
     const [failedUrl, setFailedUrl] = useState("");
+
+    useEffect(() => {
+        if (scope !== "local") return;
+        let cancelled = false;
+        let release = () => {};
+        const fallback = asset.data.url || "";
+        if (!asset.data.storageKey) {
+            setLocalUrl(fallback);
+            return;
+        }
+        void acquireMediaDisplayUrl(asset.data.storageKey, fallback)
+            .then((handle) => {
+                if (cancelled) {
+                    handle.release();
+                    return;
+                }
+                release = handle.release;
+                setLocalUrl(handle.url);
+            })
+            .catch(() => {
+                if (!cancelled) setLocalUrl(fallback);
+            });
+        return () => {
+            cancelled = true;
+            release();
+        };
+    }, [asset.data.storageKey, asset.data.url, scope]);
+
+    const previewUrl = scope === "local" ? localUrl : canvasMediaPreviewPath(accountAssetContentPath(asset.id), "video-preview") || "";
     if (!previewUrl || failedUrl === previewUrl) {
         return <div className="aspect-video overflow-hidden rounded-lg"><AssetPlaceholder kind="video" /></div>;
     }

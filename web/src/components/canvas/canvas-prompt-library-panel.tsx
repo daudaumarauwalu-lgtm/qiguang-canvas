@@ -51,15 +51,15 @@ export const CanvasPromptLibraryPanel = memo(function CanvasPromptLibraryPanel({
         systemVersion.current = response.version;
         const current = client.getQueryData<PromptLibraryItem[]>(key) || [];
         return response.unchanged ? current : mergePromptLibraryRead(before, current, response.items!);
-    }, staleTime: 0, enabled: open && source === "system" && accountId !== "local",
-       refetchOnWindowFocus: true, refetchOnReconnect: true, refetchInterval: 60_000, refetchIntervalInBackground: false });
+    }, staleTime: 0, enabled: open && source === "system",
+       refetchOnWindowFocus: false, refetchOnReconnect: false });
     const query = useQuery({ queryKey: ["canvas-prompt-library", accountId], queryFn: async ({ signal }) => {
         const key = ["canvas-prompt-library", accountId];
         const before = client.getQueryData<PromptLibraryItem[]>(key) || [];
         const latest = await listPromptLibrary(signal);
         return mergePromptLibraryRead(before, client.getQueryData<PromptLibraryItem[]>(key) || [], latest);
     // A recovered write can populate the cache while closed; it is not a full list.
-    }, staleTime: 0, enabled: open && accountId !== "local" });
+    }, staleTime: 0, enabled: open });
     const [filtering, setFiltering] = useState(false);
     const deleted = useRef<PromptLibraryItem[]>([]);
     const restoring = useRef(false);

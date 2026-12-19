@@ -14,10 +14,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { APP_LAYERS } from "@/lib/app-layers";
 import { downloadCanvasHistoryResult } from "@/services/canvas-history-download";
 import { useGenerationHistoryStore } from "@/stores/use-generation-history-store";
-import { canvasCloudHistoryCount, canvasContinuityKey, useCanvasContinuityStore } from "@/stores/use-canvas-continuity-store";
-import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useThemeStore } from "@/stores/use-theme-store";
-import { useUserStore } from "@/stores/use-user-store";
 import type { CanvasGenerationCard, CanvasNodeData, Position } from "@/types/canvas";
 import type { GenerationHistoryRecord } from "@/types/generation-history";
 import { CanvasMediaPreview } from "./canvas-media-preview";
@@ -45,22 +42,13 @@ export function CanvasNodeHistory({ projectId, node, onSelect, onCopy, onSelectG
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { touch } = useCanvasLayout();
     const localResultCount = useGenerationHistoryStore((state) => selectNodeGenerationHistoryCount(node, state.historySummaryIndex, projectId));
-    const cloud = useCanvasStore((state) => state.projects.find((project) => project.id === projectId)?.cloud);
-    const cloudProjectId = cloud?.cloudProjectId;
-    const accountId = useUserStore((state) => (state.sessionStatus === "authenticated" ? state.user?.id : undefined));
-    const continuityKey = accountId && cloudProjectId ? canvasContinuityKey(accountId, cloudProjectId) : "";
-    const continuity = useCanvasContinuityStore((state) => (continuityKey ? state.continuity[continuityKey] : undefined));
-    const cloudResultCount = cloudProjectId ? canvasCloudHistoryCount(continuity, node.id, node.type as GenerationHistoryRecord["kind"]) : 0;
     const [open, setOpen] = useState(false);
-    // Closed history normally reads only its scalar summary. A recovery card is rare and must
-    // check durable IDs immediately so a late history write never leaves a duplicate card.
-    const needsRecoveryHistoryLookup = Boolean(node.metadata?.generationCards?.some((card) => isCanvasGenerationCardHistoryRecoveryPending(node, card)
-        || ((card.status === "loading" || card.status === "paused") && continuity?.tasks.some(task => task.id === card.taskId && task.status === "completed"))));
+    const needsRecoveryHistoryLookup = Boolean(node.metadata?.generationCards?.some((card) => isCanvasGenerationCardHistoryRecoveryPending(node, card)));
     const knownHistoryRecords = useGenerationHistoryStore((state) => needsRecoveryHistoryLookup ? state.records : EMPTY_HISTORY_RECORDS);
-    const historySummaryCacheKey = `${projectId}:${node.id}:${localResultCount}:${cloudResultCount ?? "unknown"}:${continuity?.historyRepairPending ? "repairing" : "ready"}`;
-    const historyRefreshKey = `${historySummaryCacheKey}:${continuity?.generation || 0}`;
+    const historySummaryCacheKey = `${projectId}:${node.id}:${localResultCount}`;
+    const historyRefreshKey = historySummaryCacheKey;
     const [exactHistorySummary, setExactHistorySummary] = useState<ExactHistorySummary>();
-    const summaryFromCounts = summarizeCanvasNodeHistoryCount(localResultCount, cloudResultCount);
+    const summaryFromCounts = summarizeCanvasNodeHistoryCount(localResultCount, 0);
     const resultSummary = resolveCanvasNodeHistorySummary(summaryFromCounts, exactHistorySummary?.key === historySummaryCacheKey ? exactHistorySummary.count : undefined);
     const onExactHistorySummary = useCallback(
         (count: number) => {
@@ -73,8 +61,8 @@ export function CanvasNodeHistory({ projectId, node, onSelect, onCopy, onSelectG
     const switchableCards = useMemo(() => node.metadata?.generationCards?.flatMap((card) => {
         if (!isCanvasGenerationHistoryCard(card)) return [];
         const view = resolveCanvasGenerationCardView(node, card);
-        return view.selectable && !canvasGenerationCardHasHistoryResults(node, card, knownHistoryRecords, continuity?.tasks.find(task => task.id === card.taskId)) ? [view.card] : [];
-    }).sort((left, right) => right.startedAt - left.startedAt) || [], [knownHistoryRecords, node, continuity]);
+        return view.selectable && !canvasGenerationCardHasHistoryResults(node, card, knownHistoryRecords, undefined) ? [view.card] : [];
+    }).sort((left, right) => right.startedAt - left.startedAt) || [], [knownHistoryRecords, node]);
     const totalEntries = resultSummary.count + switchableCards.length;
 
     const hasCardAction = switchableCards.some(card => card.status === "error" || isCanvasGenerationCardHistoryRecoveryPending(node, card));
@@ -107,7 +95,6 @@ export function CanvasNodeHistory({ projectId, node, onSelect, onCopy, onSelectG
             {open ? (
                 <OpenNodeHistoryPanel
                     projectId={projectId}
-                    cloudProjectId={cloudProjectId}
                     node={node}
                     anchorRef={anchorRef}
                     previewOpen={Boolean(preview)}
@@ -128,7 +115,7 @@ export function CanvasNodeHistory({ projectId, node, onSelect, onCopy, onSelectG
                     onRecoverGenerationCard={onRecoverGenerationCard ? (cardId) => onRecoverGenerationCard(node.id, cardId) : undefined}
                 />
             ) : null}
-            {preview ? <HistoryOriginalPreview node={node} record={preview.record} mediaScope={`${accountId || "anonymous"}:${projectId}`} onClose={() => setPreview(null)} /> : null}
+            {preview ? <HistoryOriginalPreview node={node} record={preview.record} mediaScope={`local:${projectId}`} onClose={() => setPreview(null)} /> : null}
         </>
     );
 }
@@ -196,15 +183,8 @@ function OpenNodeHistoryPanel({
     const [position, setPosition] = useState({ left: 0, top: 0, width: 300, maxHeight: 560 });
     const panelRef = useRef<HTMLDivElement>(null);
     const scrollRef = useRef<HTMLDivElement>(null);
-    const mediaScope = `${accountId || "anonymous"}:${projectId}`;
-    const refreshAfterDelete = useCallback(async () => {
-        if (!accountId || !cloudProjectId) return;
-        await Promise.all([
-            // Replace cached pages after deletion: refresh mode intentionally merges old pages.
-            loadNodeHistory(accountId, cloudProjectId, node.id, { refreshKey: historyRefreshKey }),
-            useCanvasContinuityStore.getState().loadContinuity(accountId, cloudProjectId),
-        ]);
-    }, [accountId, cloudProjectId, historyRefreshKey, loadNodeHistory, node.id]);
+    const mediaScope = `${accountId || "local"}:${projectId}`;
+    const refreshAfterDelete = useCallback(async () => undefined, []);
     const bulk = useCanvasNodeHistoryBulk({ projectId, cloudProjectId, nodeId: node.id, localResults, cards: displayedSwitchableCards, mediaScope, onDeleteCards: onDeleteGenerationCards, refresh: refreshAfterDelete });
     const shownCards = displayedSwitchableCards.filter((card) => !bulk.hiddenKeys.has(`card:${card.id}`));
     const shownResults = results.filter((record) => !bulk.hiddenKeys.has(historyResultKey(record)));
@@ -474,7 +454,7 @@ function NodeHistoryResult({
     const actionStyle = { background: theme.toolbar.panel, color: theme.node.text };
     const withOriginalUrl = (callback: (url: string) => void) => {
         const fallback = record.fallbackUrl || "";
-        if (record.storageKey) callback(fallback.startsWith("blob:") ? "" : fallback);
+        if (record.storageKey) callback(fallback.startsWith("blob:") || fallback.startsWith("qiguang:") ? "" : fallback);
         else if (fallback) callback(fallback);
         else message.warning("素材暂时无法读取，请稍后再试");
     };

@@ -30,6 +30,8 @@ import { useCanvasPreferencesStore } from "@/stores/canvas/use-canvas-preference
 import type { PromptLibraryItem } from "@/services/api/prompt-library";
 import type { CanvasPromptSnippet } from "@/types/canvas-prompt";
 import { MAX_CANVAS_CLOUD_TEXT_BYTES } from "@/types/canvas-cloud";
+import { isCanvasClipboardNodePacket } from "@/pages/canvas/canvas-clipboard";
+import { isImportableCanvasMediaFile } from "@/lib/canvas/canvas-generation-helpers";
 export { serializeCanvasPromptNodes } from "./canvas-prompt-dom";
 
 export type CanvasPromptHistoryStepResult = {
@@ -53,6 +55,7 @@ type Props = {
         preparePrompt: (reference: CanvasResourceReference, references: CanvasResourceReference[]) => (() => void) | null,
     ) => boolean;
     onEditBoundary?: () => void;
+    onPasteFiles?: (files: File[]) => void | Promise<void>;
     onEscape?: () => boolean;
     onHistoryStep?: (direction: "undo" | "redo") => CanvasPromptHistoryStepResult;
     className?: string;
@@ -113,6 +116,7 @@ export const CanvasPromptChipInput = forwardRef<CanvasPromptChipInputHandle, Pro
     onReferenceSelect,
     onReferenceReplace,
     onEditBoundary,
+    onPasteFiles,
     onEscape,
     onHistoryStep,
     className,
@@ -645,11 +649,44 @@ export const CanvasPromptChipInput = forwardRef<CanvasPromptChipInputHandle, Pro
                 }}
                 onCompositionEnd={finishComposition}
                 onPaste={(event) => {
+                    const plainText = event.clipboardData.getData("text/plain");
+                    if (isCanvasClipboardNodePacket(plainText)) {
+                        event.preventDefault();
+                        return;
+                    }
+                    const clipboardFiles = Array.from(event.clipboardData.items || [])
+                        .filter((item) => item.kind === "file")
+                        .map((item) => item.getAsFile())
+                        .filter((file): file is File => Boolean(file && isImportableCanvasMediaFile(file)));
+                    const files = clipboardFiles.length
+                        ? clipboardFiles
+                        : Array.from(event.clipboardData.files || []).filter((file) => isImportableCanvasMediaFile(file));
+                    if (files.length && !plainText.trim() && onPasteFiles) {
+                        event.preventDefault();
+                        void onPasteFiles(files);
+                        return;
+                    }
+                    if (!plainText && !files.length && onPasteFiles && typeof window !== "undefined" && typeof window.desktopApi?.readClipboardFiles === "function") {
+                        event.preventDefault();
+                        void window.desktopApi.readClipboardFiles().then((entries) => {
+                            if (!Array.isArray(entries) || !entries.length) return;
+                            const desktopFiles = entries
+                                .map((entry) => {
+                                    const raw = entry.bytes instanceof Uint8Array ? entry.bytes : new Uint8Array(entry.bytes || []);
+                                    const copy = new Uint8Array(raw.byteLength);
+                                    copy.set(raw);
+                                    return new File([copy], entry.fileName || "clipboard-file", { type: entry.mimeType || "application/octet-stream" });
+                                })
+                                .filter((file) => isImportableCanvasMediaFile(file));
+                            if (desktopFiles.length) void onPasteFiles(desktopFiles);
+                        }).catch(() => undefined);
+                        return;
+                    }
                     event.preventDefault();
                     beginFocusTransaction("after");
                     mutatingDomRef.current = true;
                     try {
-                        insertPlainTextAtSelection(editorRef.current, event.clipboardData.getData("text/plain"));
+                        insertPlainTextAtSelection(editorRef.current, plainText);
                     } finally {
                         mutatingDomRef.current = false;
                     }

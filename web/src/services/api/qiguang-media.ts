@@ -1,0 +1,385 @@
+import { slimOutboundReferenceImageBlob } from "@/lib/outbound-image-slim";
+import { buildApiUrl, buildChannelRequestHeaders, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
+
+const UPSTREAM_CHANNEL_KEY_MISSING_RE = /尚未配置上游渠道\s*Key|未配置上游渠道/i;
+const UPSTREAM_CHANNEL_HINT = "（您的软件密钥已生效；这是中转站后台暂未给该模型配置供货渠道密钥，请先切换其他模型或联系站长在后台补齐）";
+
+const UPLOAD_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const MAX_UPLOAD_CACHE_ENTRIES = 200;
+const MAX_CONTENT_HASH_BYTES = 32 * 1024 * 1024;
+const IMAGE_FILENAME_RE = /\.(png|jpe?g|webp|bmp)$/i;
+const MAX_CONCURRENT_UPLOADS = 2;
+const MAX_UPLOAD_429_RETRIES = 2;
+
+let activeUploadSlots = 0;
+const uploadSlotWaiters: Array<() => void> = [];
+
+function waitAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+        return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    }
+    return new Promise<void>((resolve, reject) => {
+        const timer = globalThis.setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+        }, ms);
+        const onAbort = () => {
+            globalThis.clearTimeout(timer);
+            reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+    });
+}
+
+async function acquireUploadSlot(signal?: AbortSignal): Promise<() => void> {
+    signal?.throwIfAborted();
+    if (activeUploadSlots < MAX_CONCURRENT_UPLOADS) {
+        activeUploadSlots += 1;
+    } else {
+        await new Promise<void>((resolve, reject) => {
+            const onAbort = () => {
+                const idx = uploadSlotWaiters.indexOf(grant);
+                if (idx >= 0) uploadSlotWaiters.splice(idx, 1);
+                reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+            };
+            const grant = () => {
+                signal?.removeEventListener("abort", onAbort);
+                activeUploadSlots += 1;
+                resolve();
+            };
+            signal?.addEventListener("abort", onAbort, { once: true });
+            uploadSlotWaiters.push(grant);
+        });
+    }
+    let released = false;
+    return () => {
+        if (released) return;
+        released = true;
+        activeUploadSlots = Math.max(0, activeUploadSlots - 1);
+        const next = uploadSlotWaiters.shift();
+        if (next) next();
+    };
+}
+
+export type QiguangMediaUploadOptions = {
+    signal?: AbortSignal;
+    channel?: Partial<ModelChannel>;
+    cacheKey?: string;
+    skipImageSlim?: boolean;
+};
+
+type CachedUploadEntry = {
+    url: string;
+    expiresAt: number;
+    identity: string;
+};
+
+type InFlightUploadEntry = {
+    promise: Promise<string>;
+    controller: AbortController;
+    activeWaiters: number;
+};
+
+const uploadUrlCache = new Map<string, CachedUploadEntry>();
+const inFlightUploads = new Map<string, InFlightUploadEntry>();
+
+/** Append a plain-language explanation when the relay reports a missing supplier channel key. */
+export function humanizeUpstreamRelayError(message: string): string {
+    const trimmed = String(message || "").trim();
+    if (!trimmed) return "";
+    if (UPSTREAM_CHANNEL_KEY_MISSING_RE.test(trimmed) && !trimmed.includes("您的软件密钥已生效")) {
+        return `${trimmed}${UPSTREAM_CHANNEL_HINT}`;
+    }
+    return trimmed;
+}
+
+/** Check whether a value is a non-localhost HTTP(S) URL suitable as a remote reference source. */
+export function isPublicHttpUrl(value?: string): boolean {
+    const raw = String(value || "").trim();
+    if (!/^https?:\/\//i.test(raw)) return false;
+    try {
+        const host = new URL(raw).hostname.toLowerCase();
+        return host !== "localhost" && host !== "127.0.0.1" && host !== "::1" && !host.endsWith(".local");
+    } catch {
+        return false;
+    }
+}
+
+function normalizeUploadBaseUrl(baseUrl: string): string {
+    return String(baseUrl || "").trim().replace(/\/+$/, "").toLowerCase();
+}
+
+function shortApiKeyFingerprint(apiKey: string): string {
+    const trimmed = String(apiKey || "").trim();
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    for (let i = 0; i < trimmed.length; i += 1) {
+        const code = trimmed.charCodeAt(i);
+        h1 ^= code;
+        h1 = Math.imul(h1, 0x01000193);
+        h2 ^= code;
+        h2 = Math.imul(h2, 0x85ebca6b);
+    }
+    return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+function buildScopedUploadKey(config: Pick<AiConfig, "baseUrl" | "apiKey">, identity: string): string {
+    return `${normalizeUploadBaseUrl(config.baseUrl)}|${shortApiKeyFingerprint(config.apiKey)}|${identity}`;
+}
+
+function readUploadCacheEntry(scopedKey: string): string | undefined {
+    const entry = uploadUrlCache.get(scopedKey);
+    if (!entry) return undefined;
+    if (Date.now() >= entry.expiresAt) {
+        uploadUrlCache.delete(scopedKey);
+        return undefined;
+    }
+    uploadUrlCache.delete(scopedKey);
+    uploadUrlCache.set(scopedKey, entry);
+    return entry.url;
+}
+
+function writeUploadCacheEntry(scopedKey: string, identity: string, url: string): void {
+    if (uploadUrlCache.has(scopedKey)) {
+        uploadUrlCache.delete(scopedKey);
+    }
+    while (uploadUrlCache.size >= MAX_UPLOAD_CACHE_ENTRIES) {
+        const oldestKey = uploadUrlCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        uploadUrlCache.delete(oldestKey);
+    }
+    uploadUrlCache.set(scopedKey, {
+        url,
+        identity,
+        expiresAt: Date.now() + UPLOAD_CACHE_TTL_MS,
+    });
+}
+
+async function computeBlobSha256(file: Blob, signal?: AbortSignal): Promise<string | undefined> {
+    if (!file.size || file.size > MAX_CONTENT_HASH_BYTES || !globalThis.crypto?.subtle) {
+        return undefined;
+    }
+    signal?.throwIfAborted();
+    const buffer = await file.arrayBuffer();
+    signal?.throwIfAborted();
+    const digest = await globalThis.crypto.subtle.digest("SHA-256", buffer);
+    const bytes = new Uint8Array(digest);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined, onAbort: () => void): Promise<T> {
+    if (!signal) return promise;
+    if (signal.aborted) {
+        onAbort();
+        return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    }
+    return new Promise<T>((resolve, reject) => {
+        const handleAbort = () => {
+            onAbort();
+            reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+        };
+        signal.addEventListener("abort", handleAbort, { once: true });
+        promise.then(
+            (value) => {
+                signal.removeEventListener("abort", handleAbort);
+                resolve(value);
+            },
+            (error) => {
+                signal.removeEventListener("abort", handleAbort);
+                reject(error);
+            },
+        );
+    });
+}
+
+/** Look up a previously uploaded public URL by storageKey/cacheKey without reading local disk. */
+export function getCachedQiguangMediaUrl(
+    config: Pick<AiConfig, "baseUrl" | "apiKey">,
+    cacheKey?: string,
+): string | undefined {
+    const cleanIdentity = String(cacheKey || "").trim();
+    if (!cleanIdentity || !config.baseUrl.trim() || !config.apiKey.trim()) return undefined;
+    return readUploadCacheEntry(buildScopedUploadKey(config, cleanIdentity));
+}
+
+/** Clear all cached uploaded media URLs and active dedup tracking. */
+export function clearQiguangMediaUploadCache(): void {
+    uploadUrlCache.clear();
+    inFlightUploads.clear();
+}
+
+/** Invalidate cached uploaded media URLs matching a storageKey/cacheKey across all channels. */
+export function invalidateQiguangMediaUploadCacheKey(cacheKey: string): void {
+    const cleanIdentity = String(cacheKey || "").trim();
+    if (!cleanIdentity) return;
+    for (const [key, entry] of uploadUrlCache.entries()) {
+        if (entry.identity === cleanIdentity) {
+            uploadUrlCache.delete(key);
+        }
+    }
+}
+
+async function performQiguangMediaUpload(
+    config: Pick<AiConfig, "baseUrl" | "apiKey">,
+    file: Blob | File,
+    filename: string,
+    options: QiguangMediaUploadOptions | undefined,
+    signal: AbortSignal,
+): Promise<string> {
+    signal.throwIfAborted();
+    const rawName = filename || (file instanceof File ? file.name : "") || "reference.bin";
+    const isImage = file.type.startsWith("image/") || IMAGE_FILENAME_RE.test(rawName);
+
+    let outboundBlob: Blob = file;
+    let outboundName = rawName;
+    if (!options?.skipImageSlim && isImage) {
+        const slimmed = await slimOutboundReferenceImageBlob(file, rawName, {
+            storageKey: options?.cacheKey,
+            signal,
+        });
+        outboundBlob = slimmed.blob;
+        outboundName = slimmed.fileName;
+    }
+
+    const formData = new FormData();
+    const uploadFile =
+        outboundBlob instanceof File && outboundBlob.name === outboundName
+            ? outboundBlob
+            : new File([outboundBlob], outboundName || "reference.bin", {
+                  type: outboundBlob.type || file.type || "application/octet-stream",
+              });
+    formData.append("file", uploadFile, uploadFile.name || outboundName || "reference.bin");
+
+    const headers = buildChannelRequestHeaders(options?.channel);
+    const targetUrl = buildApiUrl(config.baseUrl, "/media/upload");
+    const releaseSlot = await acquireUploadSlot(signal);
+    try {
+        for (let attempt = 0; attempt <= MAX_UPLOAD_429_RETRIES; attempt += 1) {
+            signal.throwIfAborted();
+            const response = await fetch(targetUrl, {
+                method: "POST",
+                headers: {
+                    ...headers,
+                    Authorization: `Bearer ${config.apiKey}`,
+                },
+                body: formData,
+                signal,
+            });
+
+            if (response.status === 429 && attempt < MAX_UPLOAD_429_RETRIES) {
+                const retryAfterRaw = Number(response.headers.get("retry-after") || "");
+                const delayMs =
+                    Number.isFinite(retryAfterRaw) && retryAfterRaw > 0
+                        ? Math.min(15000, Math.round(retryAfterRaw * 1000))
+                        : 2500 * (attempt + 1);
+                await waitAbortable(delayMs, signal);
+                continue;
+            }
+
+            const text = await response.text().catch(() => "");
+            let payload: Record<string, unknown> = {};
+            try {
+                payload = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+            } catch {
+                payload = {};
+            }
+
+            if (!response.ok) {
+                const errObj = payload.error && typeof payload.error === "object" ? (payload.error as Record<string, unknown>) : null;
+                const msg =
+                    (typeof payload.msg === "string" && payload.msg) ||
+                    (typeof payload.message === "string" && payload.message) ||
+                    (typeof errObj?.message === "string" && errObj.message) ||
+                    (typeof payload.error === "string" && payload.error) ||
+                    text.slice(0, 200) ||
+                    `参考素材上传失败（HTTP ${response.status}）`;
+                throw new Error(humanizeUpstreamRelayError(msg));
+            }
+
+            const nestedData = payload.data && typeof payload.data === "object" ? (payload.data as Record<string, unknown>) : null;
+            const url = String(payload.url || nestedData?.url || payload.file_url || "").trim();
+            if (!url) {
+                throw new Error("参考素材上传成功，但接口未返回可用的文件链接");
+            }
+            return url;
+        }
+        throw new Error("参考素材上传触发限流，请稍后重试");
+    } finally {
+        releaseSlot();
+    }
+}
+
+/** Upload a local image, video, or audio asset to Qiguang `/v1/media/upload` to obtain a public URL. */
+export async function uploadQiguangMediaFile(
+    config: Pick<AiConfig, "baseUrl" | "apiKey">,
+    file: Blob | File,
+    filename: string,
+    options?: QiguangMediaUploadOptions,
+): Promise<string> {
+    options?.signal?.throwIfAborted();
+    if (!config.baseUrl.trim()) throw new Error("请先填写中转站接口地址（Base URL）");
+    if (!config.apiKey.trim()) throw new Error("请先填写中转站 API Key");
+
+    const explicitIdentity = options?.cacheKey?.trim();
+    const identity = explicitIdentity || (await computeBlobSha256(file, options?.signal));
+    options?.signal?.throwIfAborted();
+
+    if (!identity) {
+        const directController = new AbortController();
+        const signal = options?.signal;
+        const onAbort = () => directController.abort(signal?.reason);
+        signal?.addEventListener("abort", onAbort, { once: true });
+        try {
+            return await performQiguangMediaUpload(config, file, filename, options, directController.signal);
+        } finally {
+            signal?.removeEventListener("abort", onAbort);
+        }
+    }
+
+    const scopedKey = buildScopedUploadKey(config, identity);
+    const cachedUrl = readUploadCacheEntry(scopedKey);
+    if (cachedUrl) {
+        return cachedUrl;
+    }
+
+    let entry = inFlightUploads.get(scopedKey);
+    if (!entry) {
+        const controller = new AbortController();
+        const entryRef: InFlightUploadEntry = {
+            controller,
+            activeWaiters: 0,
+            promise: Promise.resolve(""),
+        };
+        entryRef.promise = performQiguangMediaUpload(config, file, filename, options, controller.signal)
+            .then((url) => {
+                writeUploadCacheEntry(scopedKey, identity, url);
+                return url;
+            })
+            .finally(() => {
+                if (inFlightUploads.get(scopedKey) === entryRef) {
+                    inFlightUploads.delete(scopedKey);
+                }
+            });
+        // Prevent unhandled rejection if every caller aborts before the upload settles
+        entryRef.promise.catch(() => {});
+        inFlightUploads.set(scopedKey, entryRef);
+        entry = entryRef;
+    }
+
+    entry.activeWaiters += 1;
+    let released = false;
+    const releaseWaiter = (abortIfEmpty: boolean) => {
+        if (released) return;
+        released = true;
+        entry!.activeWaiters = Math.max(0, entry!.activeWaiters - 1);
+        if (abortIfEmpty && entry!.activeWaiters === 0) {
+            entry!.controller.abort(options?.signal?.reason);
+        }
+    };
+
+    try {
+        return await raceWithAbort(entry.promise, options?.signal, () => releaseWaiter(true));
+    } finally {
+        releaseWaiter(false);
+    }
+}

@@ -36,12 +36,14 @@ export function usePromptLibraryEntry({ item, initialDraft, accountId, editing, 
     const controller = useRef(new AbortController());
     const resumeRequested = useRef(false);
     const valid = () => {
+        if (session.current.revoked || owner.current !== accountId) return false;
+        if (owner.current === "local") return true;
         const user = useUserStore.getState();
-        return !session.current.revoked && owner.current === accountId && user.user?.id === owner.current
+        return user.user?.id === owner.current
             && (user.sessionStatus === "authenticated" || user.sessionStatus === "unavailable");
     };
     const editable = () => session.current.mounted && valid();
-    const canWrite = () => valid() && useUserStore.getState().sessionStatus === "authenticated";
+    const canWrite = () => valid() && (owner.current === "local" || useUserStore.getState().sessionStatus === "authenticated");
     const update = (next: PromptLibraryDraft) => {
         current.current = next;
         if (session.current.mounted) setDraft(next);
@@ -217,6 +219,7 @@ export function usePromptLibraryEntry({ item, initialDraft, accountId, editing, 
         session.current.mounted = true;
         session.current.unsubscribe?.();
         const observe = (user = useUserStore.getState(), previous?: ReturnType<typeof useUserStore.getState>) => {
+            if (owner.current === "local") return;
             if (user.user?.id !== owner.current || ["anonymous", "stale", "blocked"].includes(user.sessionStatus)) {
                 session.current.revoked = true;
                 stopTimer();

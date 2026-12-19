@@ -1,4 +1,9 @@
 <svg width="64" height="64" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <path d="M32 8L58 54H46L32 29L18 54H6L32 8Z" fill="currentColor"/>
-  <path d="M32 40L40 54H24L32 40Z" fill="currentColor"/>
+  <style>
+    @media (prefers-color-scheme: dark) {
+      path { fill: #f5f5f4; }
+    }
+  </style>
+  <path fill="#1c1917" d="M35.42 6H20A14 14 0 0 0 6 20V44A14 14 0 0 0 20 58H44A14 14 0 0 0 58 44V28.58A16 16 0 0 1 52 32.83V44A8 8 0 0 1 44 52H20A8 8 0 0 1 12 44V20A8 8 0 0 1 20 12H31.17A16 16 0 0 1 35.42 6Z"/>
+  <path fill="#1c1917" d="M45.27 7.02A11 11 0 1 0 56.66 20.7A9 9 0 0 1 45.27 7.02Z"/>
 </svg>

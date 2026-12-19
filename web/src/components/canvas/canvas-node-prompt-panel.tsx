@@ -44,7 +44,8 @@ import { useGenerationCreditQuote, type GenerationCreditQuoteState } from "@/hoo
 import { useReferenceVideoQuoteInput } from "@/hooks/use-reference-video-quote-input";
 import { canvasNodePromptEditPatch, canvasNodePromptProjection } from "./canvas-node-prompt-projection";
 import { useCanvasLayout } from "./canvas-layout-context";
-import { describeVideoParameterChanges, imageAdjustmentParameterPatch, normalizeImageParametersForSelection, selectAudioModelParameters, selectImageModelParameters, selectVideoModelParameters } from "@/lib/platform-model-parameters";
+import { describeVideoParameterChanges, imageAdjustmentParameterPatch, imageParameterPatch, normalizeImageParametersForSelection, selectAudioModelParameters, selectImageModelParameters, selectVideoModelParameters } from "@/lib/platform-model-parameters";
+import { resolveLocalImageModelParameters } from "@/lib/midjourney-local";
 import { resolveCanvasGenerationDefaults } from "@/lib/canvas/canvas-generation-defaults";
 import { buildCanvasNodeOutboundPrompt, getCanvasPromptMetrics } from "@/lib/canvas/canvas-prompt-metrics";
 import {
@@ -81,12 +82,13 @@ type Props = {
     onAddReference?: (fromNodeId: string, toNodeId: string, preparePrompt: (reference: CanvasResourceReference, target: CanvasNodeData, references: CanvasResourceReference[]) => (() => void) | null) => boolean;
     onReferenceVideoDurationsResolved?: (targetNodeId: string, durations: Array<{ nodeId: string; durationMs: number }>) => void;
     onStartReferenceSelection?: (nodeId: string) => void;
+    onPasteFiles?: (nodeId: string, files: File[]) => void | Promise<void>;
     onImageSettingsOpenChange?: (open: boolean) => void;
     modeOverride?: CanvasNodeGenerationMode;
     suspended?: boolean;
     onRegisterCommit?: (commit: ((finishEditing?: boolean) => void) | null) => void;
 };
-export const CanvasNodePromptPanel = memo(function CanvasNodePromptPanel({ mediaScope, node, nodes, isRunning, onPromptChange, onConfigChange, onDiscreteEdit, onGenerate, onHistoryStep, mentionReferences = [], getCanvasReferences, connectedNodes = [], onDisconnectReference, onAddReference, onReferenceVideoDurationsResolved, onStartReferenceSelection, onImageSettingsOpenChange, modeOverride, suspended = false, onRegisterCommit }: Props) {
+export const CanvasNodePromptPanel = memo(function CanvasNodePromptPanel({ mediaScope, node, nodes, isRunning, onPromptChange, onConfigChange, onDiscreteEdit, onGenerate, onHistoryStep, mentionReferences = [], getCanvasReferences, connectedNodes = [], onDisconnectReference, onAddReference, onReferenceVideoDurationsResolved, onStartReferenceSelection, onPasteFiles, onImageSettingsOpenChange, modeOverride, suspended = false, onRegisterCommit }: Props) {
     const { t } = useTranslation();
     const { message } = App.useApp();
     const promptLayer = useContext(CanvasPromptLayerContext);
@@ -153,9 +155,21 @@ export const CanvasNodePromptPanel = memo(function CanvasNodePromptPanel({ media
         },
         [config.channelMode, config.model, mode, platformDirectory.models, platformDirectory.status],
     );
+    const localImageModelParameters = useMemo(
+        () => mode === "image" && config.channelMode !== "remote"
+            ? resolveLocalImageModelParameters(config, config.model)
+            : undefined,
+        [config, mode],
+    );
+    const effectiveImageModelParameters = activePlatformModel ?? localImageModelParameters;
+    const repairLocalImage = Boolean(localImageModelParameters);
+    const effectiveImageConfig = useMemo(
+        () => repairLocalImage ? { ...config, ...imageParameterPatch(effectiveImageModelParameters, config, true) } : config,
+        [config, effectiveImageModelParameters, repairLocalImage],
+    );
     const selectedImageParameters = useMemo(
-        () => mode === "image" ? selectImageModelParameters(activePlatformModel, config) : null,
-        [activePlatformModel, config.count, config.imageAspectRatio, config.imageVariantId, config.imageOutputFormat, config.imageGifFrameCount, config.imageGifFrameDurationMs, config.optionImageGifQuality, config.imageGifComplexity, config.imageComplexity, config.background, config.quality, config.size, mode],
+        () => mode === "image" ? selectImageModelParameters(effectiveImageModelParameters, effectiveImageConfig, repairLocalImage) : null,
+        [effectiveImageModelParameters, effectiveImageConfig.count, effectiveImageConfig.imageAspectRatio, effectiveImageConfig.imageVariantId, effectiveImageConfig.imageOutputFormat, effectiveImageConfig.imageGifFrameCount, effectiveImageConfig.imageGifFrameDurationMs, effectiveImageConfig.optionImageGifQuality, effectiveImageConfig.imageGifComplexity, effectiveImageConfig.imageComplexity, effectiveImageConfig.background, effectiveImageConfig.quality, effectiveImageConfig.size, mode, repairLocalImage],
     );
     const imageOperation = selectedImageParameters?.imageOperation;
     const quoteContext = useMemo(() => buildNodeGenerationContext(
@@ -191,8 +205,8 @@ export const CanvasNodePromptPanel = memo(function CanvasNodePromptPanel({ media
         [activePlatformModel, config.audioCardId, config.audioLanguageHint, config.audioLane, config.audioVoiceAction, config.audioVoiceLibraryEntryId, config.audioVoiceSourceMode, config.audioVoiceSourceType, mode],
     );
     const imageAdjustments = useMemo(
-        () => mode === "image" ? imageAdjustmentParameterPatch(activePlatformModel, config) : {},
-        [activePlatformModel, config.imageAspectRatio, config.imageVariantId, config.midjourneyChaos, config.midjourneyImageWeight, config.midjourneyStylize, config.midjourneyWeird, config.size, mode],
+        () => mode === "image" ? imageAdjustmentParameterPatch(effectiveImageModelParameters, effectiveImageConfig) : {},
+        [effectiveImageModelParameters, effectiveImageConfig.imageAspectRatio, effectiveImageConfig.imageVariantId, effectiveImageConfig.midjourneyChaos, effectiveImageConfig.midjourneyImageWeight, effectiveImageConfig.midjourneyStylize, effectiveImageConfig.midjourneyWeird, effectiveImageConfig.size, mode],
     );
     const outboundPrompt = useMemo(() => {
         const builtinPanel = getNodeDefinition(node.type)?.useBuiltinPanel;
@@ -304,6 +318,7 @@ export const CanvasNodePromptPanel = memo(function CanvasNodePromptPanel({ media
         (model: string) => {
             const preferences = useCanvasGenerationPreferencesStore.getState().preferences;
             const platformModel = config.channelMode === "remote" && (mode === "image" || mode === "video" || mode === "audio") ? matchRemoteModel(platformDirectory.models, model, mode) || undefined : undefined;
+            const localSwitchParameters = config.channelMode !== "remote" && mode === "image" ? resolveLocalImageModelParameters(config, model) : undefined;
             if (platformModel && materialMode) {
                 const compatibility = evaluateModelMaterialCompatibility(platformModel, materialMode, materialCounts);
                 if (!compatibility.compatible) {
@@ -311,7 +326,7 @@ export const CanvasNodePromptPanel = memo(function CanvasNodePromptPanel({ media
                     return;
                 }
             }
-            const basePatch = canvasGenerationModelSwitchPatch(preferences, canvasGenerationPreferenceChannel(config), mode, model, platformModel);
+            const basePatch = canvasGenerationModelSwitchPatch(preferences, canvasGenerationPreferenceChannel(config), mode, model, platformModel ?? localSwitchParameters);
             if (!basePatch) return;
             const materialPatch = platformModel && materialMode
                 ? buildCompatibleMaterialModelPatch(platformModel, materialMode, materialCounts, configWithNodePatch(config, basePatch))
@@ -328,9 +343,10 @@ export const CanvasNodePromptPanel = memo(function CanvasNodePromptPanel({ media
     const applyUserImageVariant = useCallback(
         (imageVariantId: string) => {
             const platformModel = config.channelMode === "remote" ? matchRemoteModel(platformDirectory.models, config.model, "image") || undefined : undefined;
+            const parameterModel = platformModel ?? (config.channelMode !== "remote" ? resolveLocalImageModelParameters(config, config.model) : undefined);
             rememberExplicitSettings({ imageVariantId: config.imageVariantId });
-            const remembered = canvasGenerationImageSelectionPatch(useCanvasGenerationPreferencesStore.getState().preferences, canvasGenerationPreferenceChannel(config), config.model, imageVariantId, undefined, platformModel);
-            const corrected = remembered ? { ...remembered, count: String(remembered.count || 1) } : normalizeImageParametersForSelection(platformModel, { ...config, imageVariantId });
+            const remembered = canvasGenerationImageSelectionPatch(useCanvasGenerationPreferencesStore.getState().preferences, canvasGenerationPreferenceChannel(config), config.model, imageVariantId, undefined, parameterModel);
+            const corrected = remembered ? { ...remembered, count: String(remembered.count || 1) } : normalizeImageParametersForSelection(parameterModel, { ...config, imageVariantId });
             if (!corrected) {
                 void message.info("当前版本暂不可用，请选择其他版本");
                 return;
@@ -351,7 +367,7 @@ export const CanvasNodePromptPanel = memo(function CanvasNodePromptPanel({ media
             }
             applyUserSettings({ ...corrected, count: Number(corrected.count) });
             const correctedFields = ["size", "imageAspectRatio", "count", "quality"] as const;
-            if (correctedFields.some((key) => String(config[key]) !== String(corrected[key]))) {
+            if (config.channelMode === "remote" && correctedFields.some((key) => String(config[key]) !== String(corrected[key]))) {
                 void message.info("已按当前版本调整生成参数，请确认积分价格");
             }
         },
@@ -359,9 +375,9 @@ export const CanvasNodePromptPanel = memo(function CanvasNodePromptPanel({ media
     );
     const applyUserImageOutputFormat = useCallback((format: string) => {
         rememberExplicitSettings({ imageOutputFormat: config.imageOutputFormat || 'png' });
-        const patch = canvasGenerationImageSelectionPatch(useCanvasGenerationPreferencesStore.getState().preferences, canvasGenerationPreferenceChannel(config), config.model, config.imageVariantId, format, activePlatformModel);
+        const patch = canvasGenerationImageSelectionPatch(useCanvasGenerationPreferencesStore.getState().preferences, canvasGenerationPreferenceChannel(config), config.model, config.imageVariantId, format, effectiveImageModelParameters);
         if (patch) applyUserSettings(patch);
-    }, [config, activePlatformModel, rememberExplicitSettings, applyUserSettings]);
+    }, [config, effectiveImageModelParameters, rememberExplicitSettings, applyUserSettings]);
     const applyUserVideoVariant = useCallback(
         (videoVariantId: string) => {
             // An imported node may never have written browser preferences yet.
@@ -587,6 +603,7 @@ export const CanvasNodePromptPanel = memo(function CanvasNodePromptPanel({ media
                     onReferenceSelect={selectMentionReference}
                     onReferenceReplace={replaceMentionReference}
                     onEditBoundary={() => applyDiscreteEdit(() => {})}
+                    onPasteFiles={onPasteFiles ? (files) => onPasteFiles(node.id, files) : undefined}
                     onEscape={onEscape}
                     onHistoryStep={onHistoryStep ? (direction) => onHistoryStep(direction, node.id) : undefined}
                     className={touch ? "thin-scrollbar h-[var(--canvas-touch-editor-height)] shrink-0 w-full cursor-text overflow-y-auto rounded-xl px-3 py-2 text-base leading-6 outline-none" : "thin-scrollbar min-h-[80px] flex-1 w-full cursor-text overflow-y-auto resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"}
@@ -697,6 +714,8 @@ const CanvasNodeSettings = memo(function CanvasNodeSettings({
     platformModel?: import("@/services/api/platform").PlatformModel;
     materialModelDisabledReason?: (model: import("@/services/api/platform").PlatformModel) => string | undefined;
 }) {
+    const { t } = useTranslation();
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const common = { className: touch ? "!h-9 !min-w-24 max-w-[140px] !gap-1 !px-2 [&_.canvas-model-picker-text]:!text-xs" : "max-w-[190px]", disabled: isRunning, compact: compactLayout };
     const parameterClassName = touch ? "!h-9 !max-w-[120px] !justify-start !rounded-full !px-2 !text-xs [&_span]:truncate" : "!h-9 !max-w-full !justify-start !rounded-full !px-2.5";
     if (mode === "image")
@@ -762,13 +781,19 @@ const CanvasNodeSettings = memo(function CanvasNodeSettings({
         return (
             <>
                 <ModelPicker preserveValue config={config} value={config.model} onChange={(model) => onConfigChange(nodeId, { model })} onUserChange={onUserModelChange} capability="audio" optionDisabledReason={materialModelDisabledReason} {...common} />
-                <CanvasAudioSettingsPopover key={`${nodeId}:scene`} section="scene" config={config} platformModel={platformModel} buttonClassName={parameterClassName} onConfigChange={changeAudioSetting} onConfigPatch={patchAudioSettings} disabled={isRunning} />
-                {isVoiceDesign
-                    ? <CanvasAudioSettingsPopover key={`${nodeId}:language`} section="language" config={config} platformModel={platformModel} buttonClassName={parameterClassName} onConfigChange={changeAudioSetting} onConfigPatch={patchAudioSettings} disabled={isRunning} />
-                    : <>
-                        <CanvasAudioSettingsPopover key={`${nodeId}:library`} section="library" config={config} platformModel={platformModel} connectedAudioName={connectedAudioName} buttonClassName={parameterClassName} onConfigChange={changeAudioSetting} onConfigPatch={patchAudioSettings} disabled={isRunning} />
-                        <CanvasAudioSettingsPopover key={`${nodeId}:adjustment`} section="adjustment" config={config} platformModel={platformModel} buttonClassName={parameterClassName} onConfigChange={changeAudioSetting} onConfigPatch={patchAudioSettings} disabled={isRunning} />
-                    </>}
+                {config.channelMode === "remote" ? (
+                    <>
+                        <CanvasAudioSettingsPopover key={`${nodeId}:scene`} section="scene" config={config} platformModel={platformModel} buttonClassName={parameterClassName} onConfigChange={changeAudioSetting} onConfigPatch={patchAudioSettings} disabled={isRunning} />
+                        {isVoiceDesign
+                            ? <CanvasAudioSettingsPopover key={`${nodeId}:language`} section="language" config={config} platformModel={platformModel} buttonClassName={parameterClassName} onConfigChange={changeAudioSetting} onConfigPatch={patchAudioSettings} disabled={isRunning} />
+                            : <>
+                                <CanvasAudioSettingsPopover key={`${nodeId}:library`} section="library" config={config} platformModel={platformModel} connectedAudioName={connectedAudioName} buttonClassName={parameterClassName} onConfigChange={changeAudioSetting} onConfigPatch={patchAudioSettings} disabled={isRunning} />
+                                <CanvasAudioSettingsPopover key={`${nodeId}:adjustment`} section="adjustment" config={config} platformModel={platformModel} buttonClassName={parameterClassName} onConfigChange={changeAudioSetting} onConfigPatch={patchAudioSettings} disabled={isRunning} />
+                            </>}
+                    </>
+                ) : (
+                    <CanvasAudioSettingsPopover key={`${nodeId}:local-audio`} config={config} platformModel={platformModel} connectedAudioName={connectedAudioName} buttonClassName={parameterClassName} onConfigChange={changeAudioSetting} onConfigPatch={patchAudioSettings} disabled={isRunning} />
+                )}
             </>
         );
     }

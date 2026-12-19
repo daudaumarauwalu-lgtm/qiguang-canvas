@@ -1,13 +1,14 @@
 import type { CSSProperties, ComponentProps, KeyboardEvent, ReactNode, RefObject } from "react";
 import { useRef } from "react";
 import { Button, Switch } from "antd";
-import { Bot, Cpu, Eraser, HardDrive, Keyboard, MousePointer2, Palette, Type, Volume2, type LucideIcon } from "lucide-react";
+import { Bot, Cpu, Eraser, HardDrive, Keyboard, MousePointer2, Palette, RefreshCw, Type, Volume2, type LucideIcon } from "lucide-react";
 
 import { CanvasAppearancePanel } from "./canvas-appearance-panel";
 import { CanvasFontSizeSettings } from "./canvas-font-size-settings";
 import styles from "./canvas-settings-panel.module.css";
 import { ParameterSlider } from "@/components/parameter-slider";
 import { AgentMcpSettingsPanel } from "@/components/settings/agent-mcp-settings-panel";
+import { AppUpdateSettingsPanel } from "@/components/settings/app-update-settings-panel";
 import { ModelChannelSettingsPanel } from "@/components/settings/model-channel-settings-panel";
 import { LocalStorageAboutPanel } from "@/components/settings/local-storage-about-panel";
 import { SettingsHelp } from "@/components/settings-help";
@@ -15,6 +16,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { CANVAS_NODE_SPACING_MAX, CANVAS_NODE_SPACING_MIN, CANVAS_NODE_SPACING_STEP } from "@/lib/canvas/canvas-node-spacing";
 import { useCanvasPreferencesStore } from "@/stores/canvas/use-canvas-preferences-store";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { useVersionStore } from "@/stores/use-version-store";
 import type { SettingsCategory } from "@/stores/use-settings-dialog-store";
 
 export type CanvasSettingsAppearance = ComponentProps<typeof CanvasAppearancePanel>;
@@ -22,11 +24,12 @@ export type CanvasSettingsAppearance = ComponentProps<typeof CanvasAppearancePan
 const settingsCategories: { id: SettingsCategory; label: string; Icon: LucideIcon; description: string; group: string }[] = [
     { group: "模型与本地数据", id: "models", label: "模型与渠道", Icon: Cpu, description: "配置中转站接口地址、API Key，一键导入导出 JSON 配置单并测试连通性。" },
     { group: "模型与本地数据", id: "agent", label: "Agent 接入 (MCP)", Icon: Bot, description: "开启本机通用 MCP 接口，让桌面上任何 AI Agent 都能直接控制画布连线、自动排版与创作。" },
-    { group: "模型与本地数据", id: "storage", label: "本地存储与更新", Icon: HardDrive, description: "查看并修改本地数据保存位置，检查软件更新与备用下载渠道。" },
+    { group: "模型与本地数据", id: "storage", label: "本地存储", Icon: HardDrive, description: "查看并修改本地数据保存位置，管理画布工程与素材文件夹。" },
     { group: "画布设置", id: "appearance", label: "外观", Icon: Palette, description: "选择适合你的画布皮肤与背景。" },
     { group: "画布设置", id: "playback", label: "播放", Icon: Volume2, description: "设置画布提示音和视频播放习惯。" },
     { group: "画布设置", id: "reading", label: "文字与阅读", Icon: Type, description: "让画布上的信息更容易阅读。" },
     { group: "画布设置", id: "canvas", label: "画布操作", Icon: MousePointer2, description: "调整素材排列与画布操作习惯。" },
+    { group: "画布设置", id: "update", label: "检查更新", Icon: RefreshCw, description: "检查软件是否有新版本、查看更新记录与开源仓库；不更新也可正常使用。" },
 ];
 
 const categoryArrowSteps: Record<string, number> = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 };
@@ -52,6 +55,7 @@ export function CanvasSettingsPanel({
 }) {
     const preferences = useCanvasPreferencesStore();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const hasNewVersion = useVersionStore((state) => Boolean(state.updateResult?.hasUpdate));
     const navRef = useRef<HTMLDivElement>(null);
 
     const categories = ["模型与本地数据", "画布设置"].flatMap((group) =>
@@ -76,6 +80,7 @@ export function CanvasSettingsPanel({
         models: <ModelChannelSettingsPanel />,
         agent: <AgentMcpSettingsPanel />,
         storage: <LocalStorageAboutPanel />,
+        update: <AppUpdateSettingsPanel />,
         playback: (
             <div className={styles.stack}>
                 <label className={styles.row}>
@@ -188,7 +193,12 @@ export function CanvasSettingsPanel({
                                             onClick={() => selectCategory(id)}
                                         >
                                             <Icon />
-                                            <span>{label}</span>
+                                            <span className="inline-flex items-center gap-1.5">
+                                                <span>{label}</span>
+                                                {id === "update" && hasNewVersion && (
+                                                    <span className="size-2 shrink-0 rounded-full bg-green-500" title="发现新版本" />
+                                                )}
+                                            </span>
                                         </button>
                                     );
                                 })}

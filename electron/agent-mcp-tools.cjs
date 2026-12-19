@@ -19,6 +19,7 @@ const AGENT_INSTRUCTIONS = [
     "你已连接到运行在用户本地电脑上的「栖光画境」无限画布桌面软件（纯本地执行，无任何云端账号依赖或积分扣费）。",
     "1. 查看现状：如果用户让你基于当前打开的画布继续创作，先调用 canvas_get_state；如果用户说“把我选中的这几张/这个...”，先调用 canvas_get_selection 读取鼠标当前选中的节点及上下游关系。",
     "2. 查看模型：触发任何生图、生视频、音频或文本生成前，先调用 list_models 查看本地配置单里已开启且可用（ready: true）的模型标识（格式为 渠道ID::模型名）；如果尚未配置或缺少 API Key，直接友好告知用户在软件右上角「设置 → 模型与渠道」填写即可，不要虚构模型名。",
+    "   - 视频模型会在 list_models 中返回 videoCapabilities（含 modes、supportsVideoEdit、resolutions、videoEditResolutions、supportsAdaptiveRatio、videoEditLocksAdaptiveRatio、videoEditLocksAdaptiveResolution、supportsAudio）。只有 supportsVideoEdit 为 true 的模型才可传 videoMode: \"video_edit\"（同时必须通过 referenceNodeIds 传入参考视频节点），且分辨率应从 videoEditResolutions 中选择；仅当 supportsAdaptiveRatio 为 true 时可传 aspectRatio: \"adaptive\"。",
     "3. 编排与自动排版：需要一次创建多张卡片、参考连线或分镜工作流时，优先使用 canvas_create_workflow；系统会自动遵循“同级节点竖向排一列、下游节点自动向右推进、参考连线自动对齐且绝不重叠”的规则。需要整理既有乱序画布时，调用 canvas_auto_layout。",
     "4. 导入本地素材：当用户提供本机图片/视频/音频文件路径时，调用 canvas_import_local_media 将素材放上画布并获取真实节点 ID，再将节点 ID 传入 referenceNodeIds 或连线。",
     "5. 发起生成与读取成品：可调用 canvas_generate_image / canvas_generate_video / canvas_generate_audio / canvas_generate_text（或通用 canvas_generate）；若需要等出图/视频轮询结束再拿结果，可传 waitForCompletion: true 或随后用 generation_get_status 查询进度，完成后用 canvas_get_node_media 导出成品原文件到本地目录或查看图片。",
@@ -40,6 +41,7 @@ const MUTATING_TOOL_NAMES = new Set([
     "canvas_generate_video",
     "canvas_generate_audio",
     "canvas_generate_text",
+    "canvas_get_node_media",
     "canvas_apply_ops",
 ]);
 
@@ -68,6 +70,120 @@ function isToolRequiringConfirmation(name, args, executionMode) {
     return false;
 }
 
+function normalizeVideoResToken(raw) {
+    const lower = String(raw || "").trim().toLowerCase();
+    if (!lower) return "";
+    if (lower === "adaptive" || lower === "自适应") return "adaptive";
+    if (lower === "4k" || lower === "2160" || lower === "2160p") return "4k";
+    if (lower === "auto") return "";
+    const stripped = lower.replace(/p$/i, "");
+    return /^\d+$/.test(stripped) && Number(stripped) > 0 ? stripped : "";
+}
+
+function inferModelVideoCapabilities(model) {
+    const rawName = String(model?.name || "").trim().toLowerCase();
+    const explicit = model?.videoCapabilities && typeof model.videoCapabilities === "object" ? model.videoCapabilities : null;
+    const desc = String(model?.description || "");
+    const resOrder = { "480": 0, "720": 1, "1080": 2, "4k": 3 };
+    const priceKeys = model?.pricing?.resolutionPrices && typeof model.pricing.resolutionPrices === "object"
+        ? [...new Set(Object.keys(model.pricing.resolutionPrices).map(normalizeVideoResToken).filter(Boolean))]
+              .sort((a, b) => (resOrder[a] ?? 99) - (resOrder[b] ?? 99))
+        : [];
+
+    let resolutions = ["480", "720", "1080", "4k"];
+    let supportsAdaptiveRatio = true;
+    let supportsVideoEdit = false;
+    let videoEditResolutions = [];
+    let videoEditLocksAdaptiveRatio = false;
+    let videoEditLocksAdaptiveResolution = false;
+    let supportsAudio = true;
+
+    if (rawName === "seedance2.5-a" || rawName === "seedance2.0-a") {
+        resolutions = ["480", "720", "1080", "4k"];
+        supportsAdaptiveRatio = true;
+        supportsVideoEdit = true;
+        videoEditResolutions = ["480", "720"];
+        videoEditLocksAdaptiveRatio = true;
+    } else if (rawName === "seedance2.5-flash-a") {
+        resolutions = ["480", "720"];
+        supportsAdaptiveRatio = false;
+        supportsVideoEdit = true;
+        videoEditResolutions = ["480", "720"];
+        videoEditLocksAdaptiveRatio = false;
+    } else if (rawName === "seedance2.0-fast-a" || rawName === "seedance2.0-mini-a") {
+        resolutions = ["480", "720"];
+        supportsAdaptiveRatio = false;
+        supportsVideoEdit = false;
+    } else if (rawName.startsWith("happywan")) {
+        resolutions = ["480", "720", "1080"];
+        supportsAdaptiveRatio = false;
+        supportsVideoEdit = false;
+    } else if (rawName === "kling-4.5-1080") {
+        resolutions = ["1080"];
+    } else if (rawName === "kling-4.5-480") {
+        resolutions = ["480"];
+    } else if (/(?:video[-_]?edit|\bvace\b|\baleph\b|kling[-_]?o1)/i.test(rawName)) {
+        resolutions = priceKeys.length ? priceKeys : ["480", "720", "1080"];
+        supportsVideoEdit = true;
+        videoEditResolutions = [...resolutions];
+        videoEditLocksAdaptiveRatio = true;
+    } else if (priceKeys.length) {
+        resolutions = priceKeys;
+    }
+
+    if (explicit?.supportsVideoEdit === undefined && !supportsVideoEdit && desc) {
+        if (/(?:视频编辑|video\s*edit)/i.test(desc) && !/(?:不支持视频编辑|不含视频编辑)/i.test(desc)) {
+            supportsVideoEdit = true;
+            videoEditLocksAdaptiveRatio = supportsAdaptiveRatio;
+        }
+    }
+    if (desc && /(?:1080p\s*\/\s*4k|1080p|4k).*不支持.*(?:编辑|延长)/i.test(desc) && !explicit?.videoEditResolutions) {
+        const filtered = resolutions.filter((r) => r === "480" || r === "720");
+        if (filtered.length) videoEditResolutions = filtered;
+    }
+
+    if (explicit) {
+        if (Array.isArray(explicit.resolutions) && explicit.resolutions.length) {
+            const parsed = [...new Set(explicit.resolutions.map(normalizeVideoResToken).filter(Boolean))];
+            if (parsed.length) resolutions = parsed;
+        }
+        if (typeof explicit.supportsAdaptiveRatio === "boolean") supportsAdaptiveRatio = explicit.supportsAdaptiveRatio;
+        if (typeof explicit.supportsVideoEdit === "boolean") supportsVideoEdit = explicit.supportsVideoEdit;
+        if (Array.isArray(explicit.videoEditResolutions) && explicit.videoEditResolutions.length) {
+            const parsed = [...new Set(explicit.videoEditResolutions.map(normalizeVideoResToken).filter(Boolean))];
+            if (parsed.length) videoEditResolutions = parsed;
+        }
+        if (typeof explicit.videoEditLocksAdaptiveRatio === "boolean") videoEditLocksAdaptiveRatio = explicit.videoEditLocksAdaptiveRatio;
+        if (typeof explicit.videoEditLocksAdaptiveResolution === "boolean") videoEditLocksAdaptiveResolution = explicit.videoEditLocksAdaptiveResolution;
+        if (typeof explicit.supportsAudio === "boolean") supportsAudio = explicit.supportsAudio;
+        if (Array.isArray(explicit.modes) && explicit.modes.includes("video_edit")) supportsVideoEdit = true;
+    }
+
+    if (supportsVideoEdit && !videoEditResolutions.length) {
+        videoEditResolutions = videoEditLocksAdaptiveResolution ? ["adaptive"] : [...resolutions];
+    }
+    if (explicit?.videoEditLocksAdaptiveRatio === undefined && !supportsAdaptiveRatio) {
+        videoEditLocksAdaptiveRatio = false;
+    }
+
+    const modes = Array.isArray(explicit?.modes) && explicit.modes.length
+        ? explicit.modes.filter((item) => item === "frames" || item === "reference" || item === "video_edit")
+        : supportsVideoEdit
+          ? ["frames", "reference", "video_edit"]
+          : ["frames", "reference"];
+
+    return {
+        modes: supportsVideoEdit ? modes : modes.filter((m) => m !== "video_edit"),
+        supportsVideoEdit,
+        resolutions,
+        ...(supportsVideoEdit ? { videoEditResolutions } : {}),
+        supportsAdaptiveRatio,
+        videoEditLocksAdaptiveRatio,
+        videoEditLocksAdaptiveResolution,
+        supportsAudio,
+    };
+}
+
 function scrubModelsManifest(manifest, defaultModels = {}) {
     const channels = Array.isArray(manifest?.channels) ? manifest.channels : [];
     const safeChannels = channels.map((ch) => {
@@ -80,14 +196,16 @@ function scrubModelsManifest(manifest, defaultModels = {}) {
                   .filter((m) => m && m.selected !== false)
                   .map((m) => {
                       const key = String(m.id || m.name || "").trim();
+                      const capability = m.capability || "text";
                       return {
                           id: `${ch.id}::${key}`,
                           modelName: m.name,
                           displayName: m.displayName || m.name,
-                          capability: m.capability || "text",
+                          capability,
                           protocol: m.protocol || ch.apiFormat || "openai",
                           ...(m.group ? { group: m.group } : {}),
                           ...(m.modelFamily ? { modelFamily: m.modelFamily } : {}),
+                          ...(capability === "video" ? { videoCapabilities: inferModelVideoCapabilities(m) } : {}),
                           ready,
                       };
                   })
@@ -151,12 +269,12 @@ function generationParamsSchema(fixedMode) {
             },
             model: { type: "string", description: "可选，指定 list_models 返回的模型 id（例如 channelId::modelName），不填使用软件当前默认模型。" },
             size: { type: "string", description: "可选，画面尺寸或比例，例如 1:1、16:9、9:16、4:3、3:4、1280x720。" },
-            aspectRatio: { type: "string", description: "可选，画面比例（如 16:9、9:16、1:1），用于节点宽高比与参数。" },
+            aspectRatio: { type: "string", description: "可选，画面比例（如 16:9、9:16、1:1，或 adaptive 自适应；视频仅在模型 videoCapabilities.supportsAdaptiveRatio 为 true 时支持 adaptive）。" },
             quality: { type: "string", description: "可选，图片清晰度/质量参数（如 auto、high、medium、1K、2K、4K）。" },
             count: { type: "integer", minimum: 1, maximum: 15, description: "可选，单次生成张数（1-15）。" },
             seconds: { type: "string", description: "可选，视频时长秒数（如 5、6、10）。" },
-            vquality: { type: "string", description: "可选，视频分辨率档位（如 480、720、1080）。" },
-            videoMode: { type: "string", enum: ["frames", "reference"], description: "可选，视频参考模式：frames（首尾帧）或 reference（全能参考）。" },
+            vquality: { type: "string", description: "可选，视频分辨率档位（如 480、720、1080、4k 或 adaptive，需在模型的 videoCapabilities.resolutions / videoEditResolutions 内）。" },
+            videoMode: { type: "string", enum: ["frames", "reference", "video_edit"], description: "可选，视频模式：frames（首尾帧）、reference（全能参考）或 video_edit（视频编辑，仅限 list_models 返回 videoCapabilities.supportsVideoEdit 为 true 的模型，且需通过 referenceNodeIds 传入参考视频）。" },
             generateAudio: { type: "boolean", description: "可选，视频是否同步生成音频。" },
             audioVoice: { type: "string", description: "可选，音频合成音色名称。" },
             waitForCompletion: { type: "boolean", description: "可选，是否等待模型生图或异步视频轮询完成后再返回（默认 false，立即返回提交结果与节点 ID）。" },
@@ -331,13 +449,13 @@ const AGENT_TOOLS = [
                             prompt: { type: "string", description: "生成提示词内容" },
                             generationMode: { type: "string", enum: ["text", "image", "video", "audio"] },
                             model: { type: "string" },
-                            aspectRatio: { type: "string" },
+                            aspectRatio: { type: "string", description: "可选，画面比例（如 16:9、9:16、1:1 或 adaptive）" },
                             size: { type: "string" },
                             quality: { type: "string" },
                             count: { type: "integer", minimum: 1, maximum: 15 },
                             seconds: { type: "string" },
                             vquality: { type: "string" },
-                            videoMode: { type: "string" },
+                            videoMode: { type: "string", enum: ["frames", "reference", "video_edit"], description: "可选，frames（首尾帧）/ reference（全能参考）/ video_edit（视频编辑，仅支持视频编辑的模型可用）" },
                             generateAudio: { type: "boolean" },
                             fromKeys: { type: "array", items: { type: "string" }, description: "本工作流内上游节点的 key 列表" },
                             referenceNodeIds: { type: "array", items: { type: "string" }, description: "画布上已有节点 ID 作为上游参考" },

@@ -1,8 +1,6 @@
 import { createBrowserRouter, Outlet, redirect } from "react-router-dom";
 
 import UserLayout from "@/layouts/user-layout";
-import CanvasPage from "@/pages/canvas";
-import CanvasProjectPage from "@/pages/canvas/project";
 import NotFound from "@/pages/not-found";
 
 export const router = createBrowserRouter([
@@ -21,8 +19,8 @@ export const router = createBrowserRouter([
             { path: "/image", lazy: async () => ({ Component: (await import("@/pages/image")).default }) },
             { path: "/video", lazy: async () => ({ Component: (await import("@/pages/video")).default }) },
             { path: "/assets", lazy: async () => ({ Component: (await import("@/pages/assets")).default }) },
-            { path: "/canvas", element: <CanvasPage /> },
-            { path: "/canvas/:id", element: <CanvasProjectPage /> },
+            { path: "/canvas", lazy: async () => ({ Component: (await import("@/pages/canvas")).default }) },
+            { path: "/canvas/:id", lazy: async () => ({ Component: (await import("@/pages/canvas/project")).default }) },
             { path: "/config", loader: () => redirect("/canvas") },
         ],
     },

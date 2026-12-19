@@ -49,6 +49,17 @@
           "displayName": "可灵/即梦类异步视频生成示例",
           "capability": "video",
           "protocol": "custom",
+          // 可选：声明该视频模型支持哪些模式、分辨率和是否支持视频编辑/自适应比例
+          "videoCapabilities": {
+            "modes": ["frames", "reference", "video_edit"],
+            "supportsVideoEdit": true,
+            "resolutions": ["480", "720", "1080"],
+            "videoEditResolutions": ["480", "720"],
+            "supportsAdaptiveRatio": true,
+            "videoEditLocksAdaptiveRatio": true,
+            "videoEditLocksAdaptiveResolution": false,
+            "supportsAudio": true
+          },
           "template": {
             // async 表示：先提交拿任务号，再定时轮询直到成功
             "mode": "async",
@@ -58,8 +69,11 @@
               "body": {
                 "model": "{{model}}",
                 "prompt": "{{prompt}}",
+                "mode": "{{videoMode}}",
                 "duration": "{{seconds}}",
                 "aspect_ratio": "{{ratio}}",
+                "generate_audio": "{{generateAudio}}",
+                "sound": "{{sound}}",
                 "first_frame_image": "{{firstImage}}"
               },
               "omitEmptyFields": ["first_frame_image"]

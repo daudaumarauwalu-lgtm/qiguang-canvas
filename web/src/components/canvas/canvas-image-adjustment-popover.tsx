@@ -7,12 +7,14 @@ import { ParameterSlider } from "@/components/parameter-slider";
 import { usePlatformModelDirectory } from "@/hooks/use-platform-model-directory";
 import {
     imageAdjustmentParameterPatch,
+    imageParameterPatch,
     selectImageModelParameters,
     type ImageAdjustmentParameterKey,
 } from "@/lib/platform-model-parameters";
 import { normalizeMidjourneyPersonalization } from "@/lib/canvas/canvas-prompt-metrics";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { filterRemoteModels, matchRemoteModel } from "@/services/platform-model-directory";
+import { resolveLocalImageModelParameters } from "@/lib/midjourney-local";
 import type { AiConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { canvasPopoverLayout } from "./canvas-popover-layout";
@@ -35,8 +37,10 @@ export function CanvasImageAdjustmentPopover({ config, onConfigChange, buttonCla
     const directory = usePlatformModelDirectory(config.channelMode === "remote");
     const selected = config.channelMode === "remote"
         ? matchRemoteModel(directory.models, config.model || config.imageModel, "image") || filterRemoteModels(directory.models, "image")[0]
-        : undefined;
-    const selection = selectImageModelParameters(selected, config);
+        : resolveLocalImageModelParameters(config, config.model || config.imageModel);
+    const repairLocal = config.channelMode !== "remote" && Boolean(selected);
+    const effectiveConfig = repairLocal ? { ...config, ...imageParameterPatch(selected, config, true) } : config;
+    const selection = selectImageModelParameters(selected, effectiveConfig, repairLocal);
     const controls = selection.adjustmentControls;
     const supportsPersonalization = selection.promptTextPolicy?.compiler === "duoyuan-midjourney-imagine-v1" && !selection.imageOperation;
     const savedPersonalization = config.midjourneyPersonalization ?? "";
@@ -57,7 +61,7 @@ export function CanvasImageAdjustmentPopover({ config, onConfigChange, buttonCla
         onConfigChange("midjourneyPersonalization", next);
     };
     const close = () => { commitPersonalization(); setOpen(false); };
-    const values = imageAdjustmentParameterPatch(selected, config);
+    const values = imageAdjustmentParameterPatch(selected, effectiveConfig);
 
     useEffect(() => {
         if ((!disabled && controls.length) || !open) return;

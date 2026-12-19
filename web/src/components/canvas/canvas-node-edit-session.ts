@@ -79,12 +79,38 @@ export function beginCanvasNodeResizeSession(
 ) {
     stopCanvasNodeResizeSession(session);
     let stopped = false;
+    let rafId: number | null = null;
+    let pendingEvent: MouseEvent | PointerEvent | null = null;
+    const flushMove = () => {
+        rafId = null;
+        const ev = pendingEvent;
+        pendingEvent = null;
+        if (!stopped && ev) options.onMove(ev);
+    };
     const handleMove: EventListener = (event) => {
         if (options.pointerId !== undefined && (event as PointerEvent).pointerId !== options.pointerId) return;
-        options.onMove(event as MouseEvent | PointerEvent);
+        pendingEvent = event as MouseEvent | PointerEvent;
+        if (typeof requestAnimationFrame !== "function") {
+            flushMove();
+            return;
+        }
+        if (rafId === null) {
+            rafId = requestAnimationFrame(flushMove);
+        }
     };
     const stop = (reason: CanvasNodeResizeEndReason = "complete") => {
         if (stopped) return;
+        if (rafId !== null && typeof cancelAnimationFrame === "function") {
+            cancelAnimationFrame(rafId);
+            rafId = null;
+        }
+        if (reason === "complete" && pendingEvent) {
+            const finalEv = pendingEvent;
+            pendingEvent = null;
+            options.onMove(finalEv);
+        } else {
+            pendingEvent = null;
+        }
         stopped = true;
         options.target.removeEventListener("mousemove", handleMove);
         options.target.removeEventListener("mouseup", handleStop);

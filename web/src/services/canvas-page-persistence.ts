@@ -89,6 +89,7 @@ export function registerCanvasPagePersistence(page: Page) {
         document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") commitPages(); });
         window.addEventListener("beforeunload", (event: BeforeUnloadEvent) => {
             commitPages();
+            if (typeof window !== "undefined" && window.__qiguangClosingFlushed) return;
             const unsafe = unmountedUnsafe.size > 0 || [...pages.values()].some((current) => unsafePageContent(current) !== undefined);
             if (unsafe) {
                 event.preventDefault();
@@ -155,6 +156,15 @@ export function releaseCanvasPageMedia(storageKey: string) {
 
 export function hasCanvasPageMedia(projectId: string) {
     return [...media.values()].some((item) => item.projectId === projectId);
+}
+
+/** Clear retained unmounted-unsafe state once a pure-local IndexedDB/disk flush finishes. */
+export function confirmLocalCanvasPersistenceSaved(projectIds: Iterable<string>) {
+    for (const projectId of projectIds) {
+        const key = identity("local", projectId);
+        unmounted.delete(key);
+        if (!unmountedVolatile.has(key)) unmountedUnsafe.delete(key);
+    }
 }
 
 /** Refresh must preserve volatile originals and drafts from unmounted editors. */

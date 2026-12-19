@@ -3,7 +3,6 @@ import { createCanvasTaskObservationLedger, type CanvasTaskObservation } from "@
 import { createCanvasTextHistoryLinkLedger, type CanvasTextHistoryLinkOperation, type CanvasTextHistoryLinkSource } from "@/lib/canvas/canvas-text-history-link";
 import { createCanvasGenerationHistoryLinkLedger, type CanvasGenerationHistoryLinkSource } from "@/lib/canvas/canvas-generation-history-link";
 import type { CanvasChangeSource, CanvasChangeOperation, CanvasChangeTarget } from "@/types/canvas-change-records";
-import { createCanvasSharedTextDocument, type CanvasSharedTextState } from "./canvas-shared-text-document";
 import { reconcileCanvasImagePrimary } from "./canvas-generation-history-association";
 
 /** Only the local change origin leaves the editor; storage, network and UI stay with their owners. */
@@ -14,10 +13,14 @@ export type CanvasCommittedNodeSink = (nodeIds: readonly string[]) => void;
 export function createCanvasDocumentEditor(initial: CanvasHistoryEntry, canWrite: () => boolean, projectId?: string, onChangeSources?: CanvasChangeSink, onCommittedNodeIds?: CanvasCommittedNodeSink) {
     let document = initial;
     let last = initial;
-    let sharedText = initial.sharedText ? createCanvasSharedTextDocument(initial.sharedText) : undefined;
-    const textMarkers = new WeakMap<CanvasHistoryEntry, unknown>();
     let history = { past: [] as CanvasHistoryEntry[], future: [] as CanvasHistoryEntry[] };
     const groups = new Set<unknown>();
+    const pruneDisconnectedGroups = () => {
+        if (!groups.size || typeof Element === "undefined") return;
+        for (const item of [...groups]) {
+            if (item instanceof Element && !item.isConnected) groups.delete(item);
+        }
+    };
     const listeners = new Set<() => void>();
     const structureListeners = new Set<(before: CanvasHistoryEntry, after: CanvasHistoryEntry, reset: boolean) => void>();
     const structuralChange = (before: CanvasHistoryEntry, after: CanvasHistoryEntry, reset = false, changed?: boolean) => {
@@ -47,7 +50,6 @@ export function createCanvasDocumentEditor(initial: CanvasHistoryEntry, canWrite
         last = commitCanvasHistory(history, last, document);
         // Equal fields can arrive in a new wrapper, without constituting an edit.
         document = last;
-        if (sharedText) { textMarkers.set(last, sharedText.marker()); sharedText.boundary(); }
         if (history.past !== beforePast || history.future !== beforeFuture) retainedNodesDirty = true;
         // One discrete commit boundary (gesture, input session, command) describes the
         // whole batch, so several operations never collapse into the last action.
@@ -63,6 +65,7 @@ export function createCanvasDocumentEditor(initial: CanvasHistoryEntry, canWrite
         queued = true;
         queueMicrotask(() => {
             queued = false;
+            pruneDisconnectedGroups();
             if (!groups.size && last !== document) commit();
         });
     };
@@ -76,7 +79,7 @@ export function createCanvasDocumentEditor(initial: CanvasHistoryEntry, canWrite
         textHistoryLinks.recordDocumentEdit(accepted.nodes);
         generationHistoryLinks.recordDocumentEdit(accepted.nodes);
         const before = document;
-        document = sharedText ? sharedText.local(document, accepted) : accepted;
+        document = accepted;
         structuralChange(before, document, false, structureChanged);
         if (!commandDepth) {
             publish();
@@ -86,13 +89,6 @@ export function createCanvasDocumentEditor(initial: CanvasHistoryEntry, canWrite
     return {
         getSnapshot: () => snapshot,
         read: () => document,
-        sharedTitle: () => sharedText?.title(),
-        applyDeferredTitle(base: CanvasSharedTextState, nodeId: string, title: string) {
-            if (!canWrite() || !sharedText || !document.nodes.some(node => node.id === nodeId)) return false;
-            sharedText.deferred(base, JSON.stringify([nodeId, 'title']), title);
-            replace(sharedText.project(document));
-            return true;
-        },
         subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
         subscribeStructure(listener: (before: CanvasHistoryEntry, after: CanvasHistoryEntry, reset: boolean) => void) {
             structureListeners.add(listener);
@@ -113,18 +109,15 @@ export function createCanvasDocumentEditor(initial: CanvasHistoryEntry, canWrite
             const observed = taskFacts.observe(document.nodes, observation);
             if (!observed.accepted) return false;
             if (observed.nodes !== document.nodes) {
-                const marker = textMarkers.get(last);
                 textHistoryLinks.recordDocumentEdit(observed.nodes);
                 generationHistoryLinks.recordDocumentEdit(observed.nodes);
-                const observedDocument = { ...document, nodes: observed.nodes };
-                document = sharedText ? sharedText.local(document, observedDocument, false) : observedDocument;
+                document = { ...document, nodes: observed.nodes };
                 if (last === before) last = document;
                 else {
                     const rebased = taskFacts.project(last.nodes);
                     if (rebased !== last.nodes) last = { ...last, nodes: rebased };
                 }
                 recordChangeSources(["task_result"]);
-                textMarkers.set(last, marker);
                 if (!commandDepth) publish();
             }
             return true;
@@ -143,7 +136,6 @@ export function createCanvasDocumentEditor(initial: CanvasHistoryEntry, canWrite
                     const linked = textHistoryLinks.complete(document.nodes, operation, factId, generationHistoryText);
                     if (!linked.accepted) return false;
                     if (linked.nodes !== document.nodes) {
-                        const marker = textMarkers.get(last);
                         textHistoryLinks.recordDocumentEdit(linked.nodes);
                         document = { ...document, nodes: linked.nodes };
                         if (last === before) last = document;
@@ -153,7 +145,6 @@ export function createCanvasDocumentEditor(initial: CanvasHistoryEntry, canWrite
                             if (projected !== last.nodes) last = { ...last, nodes: projected };
                         }
                         recordChangeSources(["history_link"]);
-                        textMarkers.set(last, marker);
                         if (!commandDepth) publish();
                     }
                     return true;
@@ -172,7 +163,6 @@ export function createCanvasDocumentEditor(initial: CanvasHistoryEntry, canWrite
                     const linked = generationHistoryLinks.complete(document.nodes, operation, recordId);
                     if (!linked.accepted) return false;
                     if (linked.nodes !== document.nodes) {
-                        const marker = textMarkers.get(last);
                         document = { ...document, nodes: linked.nodes };
                         if (last === before) last = document;
                         else {
@@ -180,7 +170,6 @@ export function createCanvasDocumentEditor(initial: CanvasHistoryEntry, canWrite
                             if (projected !== last.nodes) last = { ...last, nodes: projected };
                         }
                         recordChangeSources(["history_link"]);
-                        textMarkers.set(last, marker);
                         if (!commandDepth) publish();
                     }
                     return true;
@@ -197,29 +186,15 @@ export function createCanvasDocumentEditor(initial: CanvasHistoryEntry, canWrite
         /** Apply already-accepted remote fields to the live document and its
          * undo frames. The caller selects those fields once against current
          * edit evidence; this owner preserves gestures and task observations. */
-        reconcileRemote(reconcile: (entry: CanvasHistoryEntry) => CanvasHistoryEntry, textState?: CanvasSharedTextState, textBase?: Pick<CanvasHistoryEntry, 'nodes'>) {
+        reconcileRemote(reconcile: (entry: CanvasHistoryEntry) => CanvasHistoryEntry) {
             if (!canWrite()) return;
-            if (textState) {
-                if (!sharedText) {
-                    sharedText = createCanvasSharedTextDocument(textState);
-                    // The first receipt may arrive while the user keeps typing.
-                    // Replay only edits after that submitted snapshot onto its
-                    // server-seeded identities, never replace the current draft.
-                    if (textBase) sharedText.local(textBase, document);
-                }
-                else sharedText.receive(textState);
-            }
             const mapped = new Map<CanvasHistoryEntry, CanvasHistoryEntry>();
             const apply = (entry: CanvasHistoryEntry) => {
                 let next = mapped.get(entry);
                 if (!next) {
                     next = reconcile(entry);
-                    // Retained undo frames project current text lazily when
-                    // stepped into; no full text projection over 50 frames.
-                    if (sharedText && textState && (entry === document || entry === last)) next = sharedText.project(next);
                     if (entry === document) taskFacts.recordDocumentEdit(entry.nodes, next.nodes);
                     else taskFacts.carryDocumentOwnership(entry.nodes, next.nodes);
-                    textMarkers.set(next, textMarkers.get(entry));
                     mapped.set(entry, next);
                 }
                 return next;
@@ -233,8 +208,6 @@ export function createCanvasDocumentEditor(initial: CanvasHistoryEntry, canWrite
         },
         reset(next: CanvasHistoryEntry) {
             structuralChange(document, next, true);
-            sharedText?.destroy();
-            sharedText = next.sharedText ? createCanvasSharedTextDocument(next.sharedText) : undefined;
             document = last = next;
             history = { past: [], future: [] };
             retainedNodesDirty = true;
@@ -245,11 +218,13 @@ export function createCanvasDocumentEditor(initial: CanvasHistoryEntry, canWrite
             publish();
         },
         begin(key: unknown) {
+            pruneDisconnectedGroups();
             if (groups.has(key) || !canWrite()) return;
             if (!groups.size) commit();
             groups.add(key);
         },
         end(key: unknown, cancelled = false) {
+            pruneDisconnectedGroups();
             if (!groups.delete(key)) return;
             // Geometry owners restore only their draft fields. Reuse equal node
             // identities at this boundary so a cancelled drag/resize does not
@@ -282,14 +257,12 @@ export function createCanvasDocumentEditor(initial: CanvasHistoryEntry, canWrite
             }
         },
         step(direction: "undo" | "redo", reconcile: (entry: CanvasHistoryEntry) => CanvasHistoryEntry = (entry) => entry) {
+            pruneDisconnectedGroups();
             if (!canWrite() || groups.size) return false;
             commit();
             const before = document;
             const next = stepCanvasHistory(history, last, direction);
             if (!next) return false;
-            if (sharedText && textMarkers.get(last) !== textMarkers.get(next)) {
-                if (direction === 'undo') sharedText.undo(); else sharedText.redo();
-            }
             retainedNodesDirty = true;
             const reconciled = reconcile(next);
             taskFacts.carryDocumentOwnership(next.nodes, reconciled.nodes);
@@ -309,12 +282,6 @@ export function createCanvasDocumentEditor(initial: CanvasHistoryEntry, canWrite
             textHistoryLinks.recordDocumentEdit(reconciledNodes);
             generationHistoryLinks.recordDocumentEdit(reconciledNodes);
             document = last = reconciledNodes === reconciled.nodes ? reconciled : { ...reconciled, nodes: reconciledNodes };
-            if (sharedText) {
-                const projected = sharedText.project(document);
-                taskFacts.carryDocumentOwnership(document.nodes, projected.nodes);
-                document = last = projected;
-                textMarkers.set(last, sharedText.marker());
-            }
             onChangeSources?.([direction], documentOperations(before, document, direction, true));
             structuralChange(before, document);
             publish();

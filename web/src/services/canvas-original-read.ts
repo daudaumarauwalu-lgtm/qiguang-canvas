@@ -1,5 +1,6 @@
 import { getImageBlob } from "@/services/image-storage";
 import { getMediaBlob } from "@/services/file-storage";
+import { isDesktopMediaAvailable } from "@/services/desktop-media-storage";
 import { canvasCloudMediaContentPathForStorageKey, canvasMediaImportSource } from "@/services/canvas-cloud-media-identity";
 import { resolveCanvasPreviewContent } from "@/services/canvas-media-preview-source";
 import { canvasOriginalPersistence, ORIGINAL_FILE_BYTES } from "@/services/canvas-original-persistence";
@@ -135,12 +136,15 @@ export function readCanvasOriginal(storageKey?: string, options: OriginalOptions
         entry = { scope, controller, users: 0, bytes: 0, progress: new Set(), states: new Set(), promise: Promise.resolve(null) };
         const current = entry;
         reads.set(key, current);
+        let resolvedSource: CanvasOriginalReadState["source"] = "unknown";
         current.promise = readOriginal(storageKey, { ...options, signal: controller.signal,
-            onReadState: state => { current.state = state; for (const listener of current.states) notifyReadState(listener, state); },
+            onReadState: state => { resolvedSource = state.source; current.state = state; for (const listener of current.states) notifyReadState(listener, state); },
             onBytes: bytes => { current.bytes += bytes; for (const listener of current.progress) listener(bytes); } }).then(blob => {
             controller.signal.throwIfAborted();
             if (blob) {
-                retainOriginal(key, scope, blob);
+                if (!(isDesktopMediaAvailable() && resolvedSource === "local")) {
+                    retainOriginal(key, scope, blob);
+                }
                 if (blob.type.startsWith("image/")) rememberMetadata(key, { scope, mimeType: blob.type, bytes: blob.size });
             }
             return blob;

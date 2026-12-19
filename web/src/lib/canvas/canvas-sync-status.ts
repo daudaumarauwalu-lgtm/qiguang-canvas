@@ -1,4 +1,3 @@
-import type { CanvasHistorySyncResult } from "@/services/canvas-history-sync-runner";
 import type { CanvasCloudSyncBlockedReason, CanvasCloudSyncState } from "@/types/canvas-cloud-sync";
 
 const RETRYABLE_CLOUD_SAVE_REASONS = new Set<CanvasCloudSyncBlockedReason>([
@@ -24,7 +23,6 @@ export type CanvasSyncStatusInput = {
     failedMediaCount?: number;
     activeConflict?: boolean;
     localSaveError?: boolean;
-    history?: CanvasHistorySyncResult | null;
     historyReadFailed?: boolean;
 };
 
@@ -54,16 +52,6 @@ export function canvasSyncStatusModel(input: CanvasSyncStatusInput) {
     if (input.cloudState === "blocked") return result("attention", input.cloudHint || "当前画布尚未保存到云端，请保留本机内容。");
     if (input.cloudState === "pending" || input.cloudState === "syncing") return result("saving", "正在同步到云端，你可以继续编辑。");
     if (input.cloudState === "local" || !input.cloudState) return result("local", "内容保存在本机，登录后可同步到云端。");
-    if (input.documentConfirmed === false) return result("saving", "正在核对当前画布的云端保存结果。");
-    return result("saved", "已保存到云端");
-}
-
-export function canvasHistoryItemMessage(code: string, history: CanvasHistorySyncResult) {
-    if (["HTTP_401", "HTTP_403", "CANVAS_EDITOR_LOST", "AUTH_REQUIRED", "AUTH_SESSION_INVALID"].includes(code)) return "需要重新确认登录或画布编辑权限";
-    if (["CANVAS_GENERATION_RESULT_NOT_FOUND", "HTTP_404"].includes(code)) return "云端暂时找不到这项内容，需要检查";
-    if (["MEDIA_UNREADABLE", "HISTORY_CONTENT_UNAVAILABLE"].includes(code)) return "原文件暂时无法读取，请保留现有内容";
-    if (["CLOUD_HISTORY_IDENTITY_CONFLICT", "CANVAS_GENERATION_RESULT_CONFLICT"].includes(code)) return "内容关联需要核对，暂未同步";
-    if (code === "HISTORY_REGISTRATION_REQUIRED") return "云端尚缺对应登记，原内容已保留";
-    if (history.paused) return "同步已暂停";
-    return history.retryable ? "尚未完成同步" : "尚未确认保存到云端，需要检查";
+    if (input.documentConfirmed === false) return result("saving", "正在核对当前画布的保存结果。");
+    return result("saved", "已保存到本地");
 }

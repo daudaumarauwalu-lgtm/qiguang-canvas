@@ -38,8 +38,8 @@ export function useCanvasOriginalNode(node: CanvasNodeData | null, scope: string
         void (async () => {
             let handle = await acquire(key, fallback);
             release = handle.release;
-            const staleLocalUrl = Boolean(key && handle.url === fallback && fallback.startsWith("blob:"));
-            if (key && (staleLocalUrl || !handle.url.startsWith("blob:") && !handle.url.startsWith("data:")) && (kind === "image" || kind === "video" || kind === "audio")) {
+            const staleLocalUrl = Boolean(key && handle.url === fallback && (fallback.startsWith("blob:") || fallback.startsWith("qiguang:")));
+            if (key && (staleLocalUrl || (!handle.url.startsWith("blob:") && !handle.url.startsWith("data:") && !handle.url.startsWith("qiguang:"))) && (kind === "image" || kind === "video" || kind === "audio")) {
                 const content = await resolveCanvasPreviewContent({ scope, storageKey: key, fallback, kind: kind as "image" | "video" | "audio" }, controller.signal);
                 if (content) {
                     handle.release();
@@ -47,14 +47,14 @@ export function useCanvasOriginalNode(node: CanvasNodeData | null, scope: string
                     release = handle.release;
                 }
             }
-            const missing = !handle.url || Boolean(key && handle.url === fallback && fallback.startsWith("blob:"));
+            const missing = !handle.url || Boolean(key && handle.url === fallback && (fallback.startsWith("blob:") || fallback.startsWith("qiguang:")));
             if (missing && key && (kind === "image" || kind === "panorama:viewer") && (await restoreCanvasMissingImage({ scope, storageKey: key, signal: controller.signal }))) {
                 handle.release();
                 release = undefined;
                 handle = await acquireImageDisplayUrl(key, fallback);
                 release = handle.release;
             }
-            if (kind === "image" && handle.url && !/^(blob:|data:)/.test(handle.url)) {
+            if (kind === "image" && handle.url && !/^(blob:|data:|qiguang:)/i.test(handle.url)) {
                 releaseDisplay = retainCanvasOriginalDisplay(key, { content: handle.url, scope });
                 const blob = await readCanvasOriginal(key, { kind: "image", content: handle.url, scope, signal: controller.signal });
                 handle.release();
@@ -62,7 +62,7 @@ export function useCanvasOriginalNode(node: CanvasNodeData | null, scope: string
                 handle = { url, release: () => { if (url) URL.revokeObjectURL(url); } };
                 release = handle.release;
             }
-            if ((kind === "video" || kind === "audio") && handle.url && !/^(blob:|data:)/.test(handle.url)) {
+            if ((kind === "video" || kind === "audio") && handle.url && !/^(blob:|data:|qiguang:)/i.test(handle.url)) {
                 // A miss preserves direct streaming and seeking. Never swap the
                 // player's source later when a background download finishes.
                 const blob = await readCachedCanvasOriginal(key, { kind: kind as "video" | "audio", scope, signal: controller.signal });
@@ -79,7 +79,7 @@ export function useCanvasOriginalNode(node: CanvasNodeData | null, scope: string
                 release = undefined;
                 return;
             }
-            const unresolved = !handle.url || Boolean(key && handle.url === fallback && fallback.startsWith("blob:"));
+            const unresolved = !handle.url || Boolean(key && handle.url === fallback && (fallback.startsWith("blob:") || fallback.startsWith("qiguang:")));
             if (unresolved) reportFailure({ code: "CANVAS_ORIGINAL_MISSING" });
             setValue({ request, url: unresolved ? "" : handle.url, error: unresolved });
         })().catch(error => {

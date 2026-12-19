@@ -2,8 +2,25 @@
 import { definePlugin, useEffect, useRef, useState } from "@infinite-canvas/plugin-sdk";
 import type { CanvasNodeContentProps } from "@infinite-canvas/plugin-sdk";
 
+function sanitizeSvgForImage(rawSvg: string): string {
+    const trimmed = rawSvg.trim();
+    if (!trimmed) return "";
+    // Defense-in-depth: strip scripts/foreignObject/event handlers before wrapping in an isolated image/svg+xml Blob.
+    // Chromium <img> rendering also disables all script execution and external fetches inside SVG by spec.
+    let cleaned = trimmed
+        .replace(/<script\b[\s\S]*?<\/script>/gi, "")
+        .replace(/<foreignObject\b[\s\S]*?<\/foreignObject>/gi, "")
+        .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+        .replace(/(?:xlink:)?href\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*')/gi, "");
+    if (/^<svg\b/i.test(cleaned) && !/\bxmlns\s*=/i.test(cleaned.slice(0, cleaned.indexOf(">") + 1))) {
+        cleaned = cleaned.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+    }
+    return cleaned;
+}
+
 function SvgContent({ ctx }: CanvasNodeContentProps) {
     const [editing, setEditing] = useState(false);
+    const [svgBlobUrl, setSvgBlobUrl] = useState("");
     const rootRef = useRef<HTMLDivElement>(null);
 
     const stored = ctx.node.metadata?.content as string | undefined;
@@ -18,6 +35,20 @@ function SvgContent({ ctx }: CanvasNodeContentProps) {
     useEffect(() => {
         if (stored === undefined && upstream) ctx.updateMetadata({ content: upstream });
     }, [ctx, stored, upstream]);
+
+    // 通过独立 Blob URL 在 <img> 中安全渲染 SVG:浏览器内核级禁用脚本执行与外链访问,防止 XSS 窃取本地权限
+    useEffect(() => {
+        if (!svg) {
+            setSvgBlobUrl("");
+            return;
+        }
+        const safeSvg = sanitizeSvgForImage(svg);
+        const url = URL.createObjectURL(new Blob([safeSvg], { type: "image/svg+xml;charset=utf-8" }));
+        setSvgBlobUrl(url);
+        return () => {
+            URL.revokeObjectURL(url);
+        };
+    }, [svg]);
 
     // 点击节点外部时退出编辑。用 pointerdown 的 capture 阶段:宿主画布在 pointerdown 上
     // preventDefault 会抑制 mousedown,capture 又能先于宿主 stopPropagation 触发。
@@ -65,9 +96,11 @@ function SvgContent({ ctx }: CanvasNodeContentProps) {
                     onWheel={stop}
                     style={{ height: "100%", width: "100%", resize: "none", background: ctx.theme.node.fill, borderRadius: 16, padding: 16, boxSizing: "border-box", fontFamily: "monospace", fontSize: 12, outline: "none", border: `1px solid ${ctx.theme.node.stroke}`, color: ctx.theme.node.text }}
                 />
-            ) : svg ? (
-                // pointerEvents:none 让整块可拖动移动,双击/拖拽都命中外层节点
-                <div style={{ height: "100%", width: "100%", display: "flex", alignItems: "center", justifyContent: "center", padding: 12, boxSizing: "border-box", pointerEvents: "none" }} dangerouslySetInnerHTML={{ __html: svg }} />
+            ) : svg && svgBlobUrl ? (
+                // pointerEvents:none 让整块可拖动移动,双击/拖拽都命中外层节点;<img> 渲染彻底隔离脚本
+                <div style={{ height: "100%", width: "100%", display: "flex", alignItems: "center", justifyContent: "center", padding: 12, boxSizing: "border-box", pointerEvents: "none" }}>
+                    <img src={svgBlobUrl} alt="SVG 预览" draggable={false} style={{ maxWidth: "100%", maxHeight: "100%", width: "100%", height: "100%", objectFit: "contain", pointerEvents: "none" }} />
+                </div>
             ) : (
                 <div style={{ height: "100%", width: "100%", display: "flex", alignItems: "center", justifyContent: "center", padding: 16, boxSizing: "border-box", color: ctx.theme.node.placeholder, fontSize: 13, textAlign: "center", pointerEvents: "none" }}>双击编辑,粘贴 SVG 源码</div>
             )}

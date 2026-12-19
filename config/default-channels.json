@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "栖光画境默认渠道配置单",
   "updateSettings": {
-    "githubRepo": "",
+    "githubRepo": "daudaumarauwalu-lgtm/qiguang-canvas",
     "fallbackDownloadUrl": "",
     "fallbackNotice": "发现新版本时，若国内直连 GitHub 下载较慢，可前往群文件或备用网盘下载。"
   },
@@ -22,7 +22,7 @@
       "baseUrl": "https://qiguanghuajing.org",
       "apiKey": "",
       "apiFormat": "openai",
-      "timeoutMs": 120000,
+      "timeoutMs": 300000,
       "models": [
         {
           "id": "seedance2.5-A@稳定",
@@ -34,6 +34,8 @@
           "groupTag": "x1",
           "ownerBy": "即梦",
           "description": "栖光售价：480p 0.25元/秒，720p 0.47元/秒，1080p 0.81元/秒，4k 1.96元/秒。即梦 Drama A 系列旗舰版；4–30整数秒，支持参考图/视频/音频及首尾帧（1080p/4k不支持视频参考与编辑延长），失败自动全额退费。",
+          "pricing": { "quotaType": 0, "billingMode": "tiered_expr", "resolutionPrices": { "480p": 0.25, "720p": 0.47, "1080p": 0.81, "4k": 1.96 }, "groupRatio": 1 },
+          "videoCapabilities": { "modes": ["frames", "reference", "video_edit"], "supportsVideoEdit": true, "resolutions": ["480", "720", "1080", "4k"], "videoEditResolutions": ["480", "720"], "supportsAdaptiveRatio": true, "videoEditLocksAdaptiveRatio": true, "supportsAudio": true },
           "selected": false
         },
         {
@@ -46,6 +48,8 @@
           "groupTag": "x1",
           "ownerBy": "即梦",
           "description": "栖光售价：480p 0.19元/秒，720p 0.25元/秒。即梦 Drama A 系列极速版；4–30整数秒，支持480p/720p与视频编辑延长，失败自动全额退费。",
+          "pricing": { "quotaType": 0, "billingMode": "tiered_expr", "resolutionPrices": { "480p": 0.19, "720p": 0.25 }, "groupRatio": 1 },
+          "videoCapabilities": { "modes": ["reference", "video_edit"], "supportsVideoEdit": true, "resolutions": ["480", "720"], "videoEditResolutions": ["480", "720"], "supportsAdaptiveRatio": false, "videoEditLocksAdaptiveRatio": false, "supportsAudio": true },
           "selected": false
         },
         {
@@ -58,6 +62,8 @@
           "groupTag": "x1",
           "ownerBy": "即梦",
           "description": "栖光售价：480p 0.19元/秒，720p 0.25元/秒，1080p 0.69元/秒，4k 1.62元/秒。即梦 Drama 2.0 A 系列；4–15整数秒，支持480p至4k多清晰度，支持首尾帧与视频编辑延长，失败自动全额退费。",
+          "pricing": { "quotaType": 0, "billingMode": "tiered_expr", "resolutionPrices": { "480p": 0.19, "720p": 0.25, "1080p": 0.69, "4k": 1.62 }, "groupRatio": 1 },
+          "videoCapabilities": { "modes": ["frames", "reference", "video_edit"], "supportsVideoEdit": true, "resolutions": ["480", "720", "1080", "4k"], "videoEditResolutions": ["480", "720"], "supportsAdaptiveRatio": true, "videoEditLocksAdaptiveRatio": true, "supportsAudio": true },
           "selected": false
         },
         {
@@ -70,6 +76,8 @@
           "groupTag": "x1",
           "ownerBy": "即梦",
           "description": "栖光售价：480p 0.12元/秒，720p 0.19元/秒。即梦 Drama 2.0 快速版；4–15整数秒，适合快速试片与批量生产，失败自动全额退费。",
+          "pricing": { "quotaType": 0, "billingMode": "tiered_expr", "resolutionPrices": { "480p": 0.12, "720p": 0.19 }, "groupRatio": 1 },
+          "videoCapabilities": { "modes": ["reference", "video_edit"], "supportsVideoEdit": true, "resolutions": ["480", "720"], "videoEditResolutions": ["480", "720"], "supportsAdaptiveRatio": false, "videoEditLocksAdaptiveRatio": false, "supportsAudio": true },
           "selected": false
         },
         {
@@ -82,6 +90,8 @@
           "groupTag": "x1",
           "ownerBy": "即梦",
           "description": "栖光售价：480p 0.07元/秒，720p 0.13元/秒。即梦 Drama 2.0 轻量版；4–15整数秒，单价最低，失败自动全额退费。",
+          "pricing": { "quotaType": 0, "billingMode": "tiered_expr", "resolutionPrices": { "480p": 0.07, "720p": 0.13 }, "groupRatio": 1 },
+          "videoCapabilities": { "modes": ["reference", "video_edit"], "supportsVideoEdit": true, "resolutions": ["480", "720"], "videoEditResolutions": ["480", "720"], "supportsAdaptiveRatio": false, "videoEditLocksAdaptiveRatio": false, "supportsAudio": true },
           "selected": false
         },
         {
@@ -94,6 +104,8 @@
           "groupTag": "x1",
           "ownerBy": "万相",
           "description": "栖光售价：480p 0.17元/秒，720p 0.3元/秒，1080p 0.58元/秒。4–45整数秒，支持参考视频与最多50张参考图、10条音频，按秒计费，失败自动全额退费。",
+          "pricing": { "quotaType": 0, "billingMode": "tiered_expr", "resolutionPrices": { "480p": 0.17, "720p": 0.3, "1080p": 0.58 }, "groupRatio": 1 },
+          "videoCapabilities": { "modes": ["reference"], "supportsVideoEdit": false, "resolutions": ["480", "720", "1080"], "supportsAdaptiveRatio": false, "supportsAudio": true },
           "selected": false
         },
         {
@@ -106,6 +118,8 @@
           "groupTag": "x1",
           "ownerBy": "万相",
           "description": "栖光售价：480p 0.12元/秒，720p 0.22元/秒，1080p 0.4元/秒。4–45整数秒，不支持参考视频，支持最多50张参考图、10条音频，按秒计费，失败自动全额退费。",
+          "pricing": { "quotaType": 0, "billingMode": "tiered_expr", "resolutionPrices": { "480p": 0.12, "720p": 0.22, "1080p": 0.4 }, "groupRatio": 1 },
+          "videoCapabilities": { "modes": ["reference"], "supportsVideoEdit": false, "resolutions": ["480", "720", "1080"], "supportsAdaptiveRatio": false, "supportsAudio": true },
           "selected": false
         },
         {
@@ -118,6 +132,8 @@
           "groupTag": "x1",
           "ownerBy": "万相",
           "description": "栖光售价：480p 3.9元/条，720p 8.87元/条，1080p 16.56元/条。4–45整数秒，按条固定收费（不乘时长），长视频极划算，失败自动全额退费。",
+          "pricing": { "quotaType": 1, "modelPrice": 3.9, "resolutionPrices": { "480p": 3.9, "720p": 8.87, "1080p": 16.56 }, "groupRatio": 1 },
+          "videoCapabilities": { "modes": ["reference"], "supportsVideoEdit": false, "resolutions": ["480", "720", "1080"], "supportsAdaptiveRatio": false, "supportsAudio": true },
           "selected": false
         },
         {
@@ -130,6 +146,133 @@
           "groupTag": "x1",
           "ownerBy": "即梦",
           "description": "栖光售价：2.09元/次。Seed Audio 1.5；按次收费，支持文字生成、图片参考、音色参考、视频配音，失败自动退费。",
+          "pricing": { "quotaType": 1, "modelPrice": 2.09, "groupRatio": 1 },
+          "selected": false
+        },
+        {
+          "id": "gemini-3-pro-image-preview@稳定",
+          "name": "gemini-3-pro-image-preview",
+          "displayName": "gemini-3-pro-image-preview",
+          "capability": "image",
+          "protocol": "openai",
+          "group": "稳定",
+          "groupTag": "x1",
+          "ownerBy": "Google",
+          "vendorIcon": "Google",
+          "description": "栖光售价：0.18元/次。Google Gemini 3 Pro 高画质生图与多图参考编辑，支持 1K/2K/4K 与中文字体渲染，已自动转换接口格式。",
+          "pricing": { "quotaType": 1, "modelPrice": 0.18, "groupRatio": 1 },
+          "selected": false
+        },
+        {
+          "id": "gpt-image-2@稳定",
+          "name": "gpt-image-2",
+          "displayName": "gpt-image-2",
+          "capability": "image",
+          "protocol": "openai",
+          "group": "稳定",
+          "groupTag": "x1",
+          "ownerBy": "OpenAI",
+          "vendorIcon": "OpenAI",
+          "description": "栖光售价：0.07元/次。OpenAI GPT Image 2，支持文生图、局部重绘与透明背景。",
+          "pricing": { "quotaType": 1, "modelPrice": 0.07, "groupRatio": 1 },
+          "selected": false
+        },
+        {
+          "id": "gpt-image-2.5-flare@稳定",
+          "name": "gpt-image-2.5-flare",
+          "displayName": "gpt-image-2.5-flare",
+          "capability": "image",
+          "protocol": "openai",
+          "group": "稳定",
+          "groupTag": "x1",
+          "ownerBy": "OpenAI",
+          "vendorIcon": "OpenAI",
+          "description": "栖光售价：0.1元/次。GPT Image 2.5 极速生图版，支持参考图、文字排版与多轮编辑。",
+          "pricing": { "quotaType": 1, "modelPrice": 0.1, "groupRatio": 1 },
+          "selected": false
+        },
+        {
+          "id": "gpt-image-2.5-sunburst@稳定",
+          "name": "gpt-image-2.5-sunburst",
+          "displayName": "gpt-image-2.5-sunburst",
+          "capability": "image",
+          "protocol": "openai",
+          "group": "稳定",
+          "groupTag": "x1",
+          "ownerBy": "OpenAI",
+          "vendorIcon": "OpenAI",
+          "description": "栖光售价：0.1元/次。GPT Image 2.5 高精度商业设计与产品摄影精绘版。",
+          "pricing": { "quotaType": 1, "modelPrice": 0.1, "groupRatio": 1 },
+          "selected": false
+        },
+        {
+          "id": "gpt-image-2.6-flare@稳定",
+          "name": "gpt-image-2.6-flare",
+          "displayName": "gpt-image-2.6-flare",
+          "capability": "image",
+          "protocol": "openai",
+          "group": "稳定",
+          "groupTag": "x1",
+          "ownerBy": "OpenAI",
+          "vendorIcon": "OpenAI",
+          "description": "栖光售价：0.15元/次。GPT Image 2.6 极速版，支持透明背景、SVG 与动态 GIF 输出。",
+          "pricing": { "quotaType": 1, "modelPrice": 0.15, "groupRatio": 1 },
+          "selected": false
+        },
+        {
+          "id": "gpt-image-2.6-sunburst@稳定",
+          "name": "gpt-image-2.6-sunburst",
+          "displayName": "gpt-image-2.6-sunburst",
+          "capability": "image",
+          "protocol": "openai",
+          "group": "稳定",
+          "groupTag": "x1",
+          "ownerBy": "OpenAI",
+          "vendorIcon": "OpenAI",
+          "description": "栖光售价：0.15元/次。GPT Image 2.6 高细节一致版，擅长复杂文字排版、多轮编辑与商业摄影。",
+          "pricing": { "quotaType": 1, "modelPrice": 0.15, "groupRatio": 1 },
+          "selected": false
+        },
+        {
+          "id": "gemini-nano-banana-2.1@稳定",
+          "name": "gemini-nano-banana-2.1",
+          "displayName": "gemini-nano-banana-2.1",
+          "capability": "image",
+          "protocol": "openai",
+          "group": "稳定",
+          "groupTag": "x1",
+          "ownerBy": "Google",
+          "vendorIcon": "Google",
+          "description": "栖光售价：0.24元/次。Nano Banana 2.1 多轮修图与扩图模型，网关已自动将标准生图请求转为对话出图格式。",
+          "pricing": { "quotaType": 1, "modelPrice": 0.24, "groupRatio": 1 },
+          "selected": false
+        },
+        {
+          "id": "doubao-seedream-5-0-pro-260628@稳定",
+          "name": "doubao-seedream-5-0-pro-260628",
+          "displayName": "doubao-seedream-5-0-pro-260628",
+          "capability": "image",
+          "protocol": "openai",
+          "group": "稳定",
+          "groupTag": "x1",
+          "ownerBy": "豆包",
+          "vendorIcon": "Doubao",
+          "description": "栖光售价：0.77元/次。豆包 Seedream 5.0 Pro 高清旗舰生图，已自动转换像素尺寸规范与参考图格式。",
+          "pricing": { "quotaType": 1, "modelPrice": 0.77, "groupRatio": 1 },
+          "selected": false
+        },
+        {
+          "id": "midjourney@稳定",
+          "name": "midjourney",
+          "displayName": "midjourney",
+          "capability": "image",
+          "protocol": "openai",
+          "group": "稳定",
+          "groupTag": "x1",
+          "ownerBy": "Midjourney",
+          "vendorIcon": "Midjourney",
+          "description": "栖光售价：0.66元/次。Midjourney 旗舰艺术出图，网关已自动将标准生图请求转为 /mj/submit/imagine 并轮询取图。",
+          "pricing": { "quotaType": 1, "modelPrice": 0.66, "groupRatio": 1 },
           "selected": false
         }
       ]

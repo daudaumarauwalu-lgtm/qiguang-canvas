@@ -125,7 +125,7 @@ export function ParameterSlider({ value, onCommit, formatValue = String, outputC
             当前值 {invalidValue} 不可用。{fixed && !sliderProps.disabled
                 ? <button type="button" className="cursor-pointer underline underline-offset-2" onClick={() => onCommit(value)}>使用固定值 {formatValue(value)}</button>
                 : "请在滑块上选择可用值。"}
-        </div> : fixed ? <div className="text-xs leading-5">此模型固定为 {formatValue(value)}</div> : null}
+        </div> : null}
         </div>
     );
 }

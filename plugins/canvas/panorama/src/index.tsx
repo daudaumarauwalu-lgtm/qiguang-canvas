@@ -445,10 +445,34 @@ function throwIfCaptureAborted(signal?: AbortSignal) {
 
 function PanoramaEmpty({ ctx }: { ctx: CanvasNodeContext }) {
     const fileRef = useRef<HTMLInputElement>(null);
-    const onPick = useCallback((file: File | undefined) => {
+    const onPick = useCallback(async (file: File | undefined) => {
         if (!file) return;
+        const storeImage = (ctx as { storeImage?: (input: Blob) => Promise<{ storageKey?: string; url?: string; width?: number; height?: number; bytes?: number; mimeType?: string }> }).storeImage;
+        if (typeof storeImage === "function") {
+            try {
+                const stored = await storeImage(file);
+                ctx.updateMetadata({
+                    content: stored.url || "",
+                    storageKey: stored.storageKey,
+                    naturalWidth: stored.width,
+                    naturalHeight: stored.height,
+                    bytes: stored.bytes,
+                    mimeType: stored.mimeType,
+                    status: "success",
+                });
+                return;
+            } catch {
+                // Fall back to Data URL if host storeImage is unavailable
+            }
+        }
         const reader = new FileReader();
-        reader.onload = () => ctx.updateMetadata({ content: String(reader.result || "") });
+        reader.onload = () => ctx.updateMetadata({
+            content: String(reader.result || ""),
+            storageKey: undefined,
+            bytes: file.size,
+            mimeType: file.type || undefined,
+            status: "success",
+        });
         reader.readAsDataURL(file);
     }, [ctx]);
     const t = ctx.theme;
@@ -707,7 +731,14 @@ export default definePlugin({
                                   title: "清空当前全景图,重新上传",
                                   label: "换图",
                                   icon: "🔄",
-                                  onClick: () => ctx.updateMetadata({ content: "" }),
+                                  onClick: () => ctx.updateMetadata({
+                                      content: "",
+                                      storageKey: undefined,
+                                      bytes: undefined,
+                                      mimeType: undefined,
+                                      naturalWidth: undefined,
+                                      naturalHeight: undefined,
+                                  }),
                               },
                           ]
                         : []),

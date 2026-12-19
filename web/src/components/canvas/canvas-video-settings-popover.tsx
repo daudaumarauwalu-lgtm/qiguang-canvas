@@ -4,9 +4,9 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Button } from "antd";
 
-import { VideoSettingsPanel, videoModeLabel, videoSecondsLabel, type VideoSettingsChangeReason, type VideoSettingsPatch } from "@/components/video-settings-panel";
+import { VideoSettingsPanel, videoModeLabel, videoResolutionLabel, videoSecondsLabel, type VideoSettingsChangeReason, type VideoSettingsPatch } from "@/components/video-settings-panel";
+import { resolveEffectiveLocalVideoParams } from "@/lib/local-video-capabilities";
 import { videoGenerationSummary } from "@/lib/canvas/canvas-generation-summary";
-import { parseVideoResolution } from "@/lib/media-size";
 import { usePlatformModelDirectory } from "@/hooks/use-platform-model-directory";
 import { filterRemoteModels, matchRemoteModel } from "@/services/platform-model-directory";
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -35,9 +35,19 @@ export function CanvasVideoSettingsPopover({ config, onConfigChange, onConfigPat
     const { t } = useTranslation();
     const directory = usePlatformModelDirectory(config.channelMode === "remote");
     const selected = matchRemoteModel(directory.models, config.model || config.videoModel, "video") || filterRemoteModels(directory.models, "video")[0];
+    const audioLabel = config.videoGenerateAudio === "false" ? t("settingsPanels.video.audioOff") : t("settingsPanels.video.audioOn");
+    const localParams = config.channelMode !== "remote"
+        ? resolveEffectiveLocalVideoParams(config, config.model || config.videoModel, { hasVideoInput })
+        : null;
     const summary = config.channelMode === "remote"
         ? videoGenerationSummary(selected, config, t("settingsPanels.common.defaultVersion"), videoSecondsLabel) || t("settingsPanels.common.parameters")
-        : `${t("settingsPanels.common.defaultVersion")}·${videoModeLabel(config.videoMode)}·${parseVideoResolution(config.vquality)}P·${videoSecondsLabel(config.videoSeconds)}`;
+        : [
+            t("settingsPanels.common.defaultVersion"),
+            videoModeLabel(localParams?.videoMode ?? config.videoMode),
+            videoResolutionLabel(localParams?.resolution ?? config.vquality),
+            videoSecondsLabel(config.videoSeconds),
+            ...(localParams?.caps.supportsAudio !== false ? [audioLabel] : []),
+        ].join("·");
 
     useEffect(() => {
         if (disabled && open) setOpen(false);
@@ -70,7 +80,7 @@ export function CanvasVideoSettingsPopover({ config, onConfigChange, onConfigPat
                 <Button
                     size="small"
                     type="text"
-                    className={buttonClassName || "!h-8 !max-w-[220px] !justify-start !rounded-full !px-2.5"}
+                    className={buttonClassName || "!h-8 !max-w-[260px] !justify-start !rounded-full !px-2.5"}
                     style={{ background: "transparent", boxShadow: "none", color: theme.node.text, fontSize: "13px" }}
                     title={summary}
                     disabled={disabled}
@@ -119,8 +129,8 @@ function VideoSettingsPortal({
     } as const;
 
     return createPortal(
-        <div ref={panelRef} data-canvas-settings-popover="video" className="canvas-image-settings-popover" style={style} onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
-            <VideoSettingsPanel config={config} model={config.model} onConfigChange={onConfigChange} onConfigPatch={onConfigPatch} onVideoVariantChange={onVideoVariantChange} theme={theme} className="space-y-4" hasVideoInput={hasVideoInput} />
+        <div ref={panelRef} data-canvas-settings-popover="video" data-canvas-no-zoom className="canvas-image-settings-popover" style={style} onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
+            <VideoSettingsPanel config={config} model={config.model} onConfigChange={onConfigChange} onConfigPatch={onConfigPatch} onVideoVariantChange={onVideoVariantChange} theme={theme} className="space-y-3" hasVideoInput={hasVideoInput} />
         </div>,
         document.body,
     );

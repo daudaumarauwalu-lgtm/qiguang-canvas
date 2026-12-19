@@ -486,6 +486,6 @@ const SideNodeThumbnail = memo(function SideNodeThumbnail({ storageKey, fallback
 
 function SideNodePreview({ storageKey, fallback, title }: { storageKey?: string; fallback?: string; title: string }) {
     const account = useUserStore((state) => state.user?.id || "local");
-    const preview = useCanvasMediaPreview({ storageKey, fallback, kind: "image", scope: account }, false);
+    const preview = useCanvasMediaPreview({ storageKey, fallback, kind: "image", scope: account, tier: 320 }, Boolean(storageKey || fallback));
     return preview.url ? <img src={preview.url} alt={title} className="size-full object-cover" /> : <ImageIcon className="size-5 opacity-60" />;
 }

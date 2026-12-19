@@ -4,7 +4,10 @@ import { useTranslation } from "react-i18next";
 import { ModelPicker } from "@/components/model-picker";
 import { ImageSettingsPanel } from "@/components/image-settings-panel";
 import { VideoSettingsPanel } from "@/components/video-settings-panel";
+import { CanvasImageAdjustmentPopover } from "@/components/canvas/canvas-image-adjustment-popover";
+import { resolveLocalImageModelParameters } from "@/lib/midjourney-local";
 import { canvasThemes } from "@/lib/canvas-theme";
+import type { AiConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { useWorkbenchConfig } from "@/hooks/use-workbench-config";
 import type { WorkbenchKind } from "@/lib/workbench-parameters";
@@ -26,7 +29,15 @@ export function WorkbenchGenerationSettings({ kind, settings, referenceCount }: 
             <ModelPicker preserveValue config={config} value={model} onChange={settings.selectModel} capability={kind} fullWidth />
         </label>
         <div className="col-span-2">
-            {kind === "image" ? <ImageSettingsPanel config={config} model={model} onConfigChange={updateConfig} onImageVariantChange={value => applyPatch({ imageVariantId: value })} synchronizeDefaults={false} parameterNotice={notice} theme={theme} showTitle={false} className="space-y-4" />
+            {kind === "image" ? <>
+                <ImageSettingsPanel config={config} model={model} onConfigChange={updateConfig} onImageVariantChange={value => applyPatch({ imageVariantId: value })} synchronizeDefaults={false} parameterNotice={notice} theme={theme} showTitle={false} className="space-y-4" />
+                {config.channelMode !== "remote" && resolveLocalImageModelParameters(config, model) ? (
+                    <div className="mt-3 flex items-center justify-between rounded-lg border border-stone-200 px-3 py-2 dark:border-stone-800">
+                        <span className="text-xs opacity-75">Midjourney 画面调节（P 值 / 风格化 / 混乱度 / 怪异度）</span>
+                        <CanvasImageAdjustmentPopover config={config} onConfigChange={(key, value) => applyPatch({ [key]: value } as Partial<AiConfig>)} placement="bottomRight" />
+                    </div>
+                ) : null}
+            </>
                 : <VideoSettingsPanel config={config} model={model} onConfigChange={updateConfig} onConfigPatch={applyPatch} onVideoVariantChange={value => applyPatch({ videoVariantId: value })} synchronizeDefaults={false} parameterNotice={notice} modeUnavailableReason={settings.modeUnavailableReason} theme={theme} showTitle={false} className="space-y-4" />}
         </div>
     </>;

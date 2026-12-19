@@ -1,4 +1,3 @@
-import type { CanvasRecoveryRequest } from "@/services/canvas-evidence-recovery";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { nanoid } from "nanoid";
 import { useLocation } from "react-router-dom";
@@ -26,7 +25,6 @@ type AgentBridgeParams = {
     selectedNodeIdsRef: MutableRefObject<Set<string>>;
     viewportRef: MutableRefObject<ViewportTransform>;
     generateNodeRef: GenerateNodeRef;
-    recoverEvidence?: (request: CanvasRecoveryRequest) => Promise<unknown>;
     commitDocument: (next: Pick<CanvasAgentSnapshot, "nodes" | "connections">) => void;
     setSelectedNodeIds: Dispatch<SetStateAction<Set<string>>>;
     setSelectedConnectionId: Dispatch<SetStateAction<string | null>>;
@@ -39,7 +37,7 @@ type AgentBridgeParams = {
  * to the Agent store for the local Codex panel. All members except applyAgentOps are internal.
  */
 export function useAgentBridge(params: AgentBridgeParams) {
-    const { recoverEvidence, pageScope, projectId, title, nodes, connections, selectedNodeIds, viewport, nodesRef, connectionsRef, selectedNodeIdsRef, viewportRef, generateNodeRef, commitDocument, setSelectedNodeIds, setSelectedConnectionId, setViewport, setContextMenu } =
+    const { pageScope, projectId, title, nodes, connections, selectedNodeIds, viewport, nodesRef, connectionsRef, selectedNodeIdsRef, viewportRef, generateNodeRef, commitDocument, setSelectedNodeIds, setSelectedConnectionId, setViewport, setContextMenu } =
         params;
     const { editable, canEdit } = useCanvasEditorAccess();
     const location = useLocation();
@@ -118,9 +116,8 @@ export function useAgentBridge(params: AgentBridgeParams) {
                     selectedNodeIds: Array.from(selectedNodeIdsRef.current), viewport: viewportRef.current };
             },
             applyOps: applyAgentOps,
-            recoverEvidence,
         });
-    }, [applyAgentOps, recoverEvidence, editable, navigationReady, pageScope.signal, setAgentCanvasContext, target]);
+    }, [applyAgentOps, editable, navigationReady, pageScope.signal, setAgentCanvasContext, target]);
     useEffect(() => {
         publishContext();
     }, [nodes, connections, selectedNodeIds, projectTitle, publishContext]);

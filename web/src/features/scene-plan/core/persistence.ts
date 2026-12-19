@@ -1,5 +1,6 @@
 import { cloneDocument, validateDocument } from "./commands";
 import type { SceneDocument } from "./types";
+import { mirrorDesktopStateJson, readDesktopStateJson } from "@/services/desktop-state-mirror";
 
 /** Hosts can substitute their own local storage; put must be atomic and reject older revisions. */
 export type DocumentStorage = {
@@ -74,7 +75,7 @@ function openDatabase(): Promise<IDBDatabase> {
 const storage: DocumentStorage = {
   async get() {
     const database = await openDatabase();
-    return new Promise<unknown | null>((resolve, reject) => {
+    const fromIdb = await new Promise<unknown | null>((resolve, reject) => {
       const transaction = database.transaction("documents", "readonly");
       const request = transaction.objectStore("documents").get("current");
       transaction.oncomplete = () => resolve(request.result ?? null);
@@ -83,10 +84,16 @@ const storage: DocumentStorage = {
       transaction.onabort = () =>
         reject(transaction.error ?? new Error("读取本地保存被中止"));
     });
+    if (fromIdb !== null) return fromIdb;
+    const fromDisk = await readDesktopStateJson<SceneDocument>("scene-plan");
+    if (fromDisk) {
+      await storage.put(fromDisk).catch(() => undefined);
+    }
+    return fromDisk;
   },
   async put(document) {
     const database = await openDatabase();
-    return new Promise<void>((resolve, reject) => {
+    await new Promise<void>((resolve, reject) => {
       const transaction = database.transaction("documents", "readwrite");
       const store = transaction.objectStore("documents");
       let failure: Error | null = null;
@@ -109,6 +116,7 @@ const storage: DocumentStorage = {
       transaction.onabort = () =>
         reject(failure ?? transaction.error ?? new Error("本地保存被中止"));
     });
+    void mirrorDesktopStateJson("scene-plan", document, 200);
   },
 };
 const persistence = createDocumentPersistence(storage);
