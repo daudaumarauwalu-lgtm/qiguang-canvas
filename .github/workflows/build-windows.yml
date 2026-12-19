@@ -27,6 +27,9 @@ jobs:
           npm --prefix plugins/canvas/registry install
           npm --prefix web install
 
+      - name: 构建画布内置插件
+        run: npm run build:plugins
+
       - name: 运行自动化校验测试
         run: npm run test:desktop
 
