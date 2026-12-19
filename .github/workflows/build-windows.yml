@@ -52,5 +52,6 @@ jobs:
           files: |
             release/*.exe
             release/*.zip
+            docs/新手一图看懂指南.png
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
