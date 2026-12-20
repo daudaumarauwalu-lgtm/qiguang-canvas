@@ -26,6 +26,21 @@
 
 ---
 
+## 新手视频教程（1 分 42 秒 3D 动态速通版）
+
+不想看文字？直接下载观看 **1 分 42 秒 1080p 3D 动态运镜教程**（全流程卡点字幕 + 青年男声解说，从一键秒装、中转站创建「自动通用」密钥、配置模型到拉线生图生视频一遍看懂）：
+
+<p align="center">
+  <a href="https://github.com/daudaumarauwalu-lgtm/qiguang-canvas/releases/download/v1.0.2/qiguang-canvas-tutorial-v1.0.2.mp4">
+    <img src="docs/新手视频教程封面.jpg" width="760" alt="点击下载观看栖光画境 1 分 42 秒 3D 动态新手视频教程">
+  </a>
+</p>
+
+- 🎬 **直接下载高清视频教程（29.6 MB，1080p）**：[栖光画境-新手详细视频教程.mp4](https://github.com/daudaumarauwalu-lgtm/qiguang-canvas/releases/download/v1.0.2/qiguang-canvas-tutorial-v1.0.2.mp4)
+- 📦 **新手完整一键秒装包（含安装程序 + 一图指南 + 3D 视频教程）**：[栖光画境-v1.0.2-一键秒装完整包.zip](https://github.com/daudaumarauwalu-lgtm/qiguang-canvas/releases/download/v1.0.2/qiguang-canvas-v1.0.2-oneclick-bundle.zip)
+
+---
+
 ## 新手一图看懂指南
 
 第一次使用？直接点开下面这张高清长图，从 **一键秒装 → 微信充值拿兑换码并在「钱包」兑换 → 创建「通用 auto」密钥 → 填进画布选模型 → 开始创作**，照着红框一步步点就行！
