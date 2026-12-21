@@ -8,7 +8,6 @@ export const canvasSaveContent = (value: CanvasCloudLocalSnapshot) =>
             showImageInfo: value.showImageInfo,
             nodes: value.nodes,
             connections: value.connections,
-            ...(value.editOrder ? { editOrder: value.editOrder } : {}),
         },
         (_key, item) => {
             if (!item || typeof item !== "object" || Array.isArray(item)) return item;

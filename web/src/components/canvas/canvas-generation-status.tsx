@@ -4,7 +4,6 @@ import { AlertCircle, LoaderCircle, PauseCircle, RefreshCw, Trash2 } from "lucid
 import { canvasGenerationProgress, canvasGenerationStatusTiming, type CanvasGenerationTaskFacts } from "@/lib/canvas/canvas-generation-cards";
 import { getCanvasGenerationProgress, subscribeCanvasGenerationProgress } from "@/lib/canvas/canvas-generation-progress";
 import { canvasThemes } from "@/lib/canvas-theme";
-import { isSubmissionUnknownRefundNotice } from "@/services/api/platform-generation-request";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasGenerationCard, CanvasNodeImage } from "@/types/canvas";
 import { useCanvasEditorAccess } from "./canvas-editor-access";
@@ -55,7 +54,7 @@ export function CanvasGenerationStatus({ card, observing, task, failedImage, ret
     const title = card.failureStage === "saving" ? "视频保存失败" : unconfirmed ? "提交未确认" : failed ? "生成失败" : connecting ? "正在连接生成任务" : observationPaused ? "查询已暂停" : delivering ? "结果已生成" : running ? "生成中" : paused ? "任务暂时暂停" : failedImage ? `第${failedOrdinal === undefined ? 1 : failedOrdinal + 1}个结果失败` : "生成失败";
     const detail = unconfirmed ? "本次提交未收到模型确认，请查询原任务核对结果。" : connecting ? "正在同步原任务状态，无需重复提交。" : observationPaused ? completed ? "结果已生成，请继续查询以恢复结果。" : "当前查询已停止，可继续查询原任务。" : paused ? (card.error || (task?.id === card.taskId ? task?.error : undefined) || "任务仍在保留，等待恢复") : failedImage?.errorDetails || error;
     const isCardFailed = Boolean(failedImage || failed || card.status === "error");
-    const canShowRetry = Boolean(onRetry && !isSubmissionUnknownRefundNotice(detail));
+    const canShowRetry = Boolean(onRetry);
     const showActions = Boolean(isCardFailed && !running && !connecting && !paused && !unconfirmed && (canShowRetry || onDelete));
 
     return (

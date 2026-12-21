@@ -17,17 +17,14 @@ import {
     buildGenerationConfig,
     isGenerationCanceled,
 } from "@/lib/canvas/canvas-generation-helpers";
-import { checkImageMaterialSpecs } from "@/lib/canvas/canvas-image-material-specs";
 import { buildImageGenerationMetadata, createCanvasNode, imageMetadata, replaceImageMetadata } from "@/lib/canvas/canvas-node-factory";
 import { canvasNodeHistoryKey } from "@/lib/canvas/canvas-node-history";
 import type { CanvasTaskObservationIdentity, CanvasTaskObservationKind, CanvasTaskObservationPhase } from "@/lib/canvas/canvas-node-observation";
 import { fitCanvasNodeToMedia, fitNodeSize } from "@/lib/canvas/canvas-node-size";
-import { selectImageModelParameters } from "@/lib/platform-model-parameters";
 import { requestEdit, type RequestOptions } from "@/services/api/image";
 import { prepareCanvasImageEdit, startCanvasLocalImageResult } from "@/services/canvas-local-image-results";
 import { recordCanvasMediaOutput } from "@/services/canvas-media-history-background";
-import { getImageBlob, uploadImage, type UploadedImage } from "@/services/image-storage";
-import { matchRemoteModel, newRemoteModel } from "@/services/platform-model-directory";
+import { prepareImmediateGeneratedImage, type UploadedImage } from "@/services/image-storage";
 import { generationConfigProblem, resolveModelForCapability, type AiConfig } from "@/stores/use-config-store";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type ContextMenuState } from "@/types/canvas";
 import type { CanvasPromptDocument } from "@/types/canvas-prompt";
@@ -41,7 +38,6 @@ import {
     type CanvasEditorAccessHandle,
     type CanvasPageScopeHandle,
     type CanvasTranslate,
-    type PlatformDirectoryHandle,
 } from "./canvas-project-types";
 
 type ObserveTaskUpdateFn = (
@@ -62,7 +58,6 @@ type UseCanvasLocalImageActionsParams = {
     setConnections: CanvasDocumentHandle["setConnections"];
     effectiveConfig: AiConfig;
     isAiConfigReady: (config: AiConfig, model: string, capability: "image" | "text" | "video" | "audio") => boolean;
-    platformDirectory: PlatformDirectoryHandle;
     blockNewAccountMediaRequest: (generation?: boolean) => Promise<boolean>;
     runLocalImageTool: ReturnType<typeof createCanvasLocalImageTools>;
     waitForSpatialGestureEnd: (signal: AbortSignal) => Promise<void>;
@@ -97,7 +92,6 @@ export function useCanvasLocalImageActions({
     setConnections,
     effectiveConfig,
     isAiConfigReady,
-    platformDirectory,
     blockNewAccountMediaRequest,
     runLocalImageTool,
     waitForSpatialGestureEnd,
@@ -126,9 +120,7 @@ export function useCanvasLocalImageActions({
                 return;
             }
 
-            const model = effectiveConfig.channelMode === "remote"
-                ? newRemoteModel("text", effectiveConfig.textModel)
-                : resolveModelForCapability(effectiveConfig, effectiveConfig.textModel, "text");
+            const model = resolveModelForCapability(effectiveConfig, effectiveConfig.textModel, "text");
             const problem = generationConfigProblem(effectiveConfig, model, "text");
             if (problem) { message.warning(problem); return; }
             const gap = 96;
@@ -200,9 +192,6 @@ export function useCanvasLocalImageActions({
         if (generate) {
             if (!payload.prompt.trim()) throw new Error("请输入修改要求");
             if (!isAiConfigReady(payload.config, payload.config.model, "image")) throw new Error("请选择可用模型并检查参数");
-            if (payload.config.channelMode === "remote") {
-                if (platformDirectory.status !== "ready") throw new Error("模型列表加载中，请稍后重试");
-            }
             if (await blockNewAccountMediaRequest()) throw new Error("当前无法提交，请检查空间与账号状态");
         }
         assertActive();
@@ -214,15 +203,6 @@ export function useCanvasLocalImageActions({
             localEditUploadRef.current = { revision: payload.revision, ...prepared, id };
         }
         const { image: marked, id: markId, historyId } = localEditUploadRef.current!;
-        if (generate && payload.config.channelMode === "remote") {
-            const original = marked.storageKey ? await getImageBlob(marked.storageKey) : null;
-            assertActive();
-            if (!original) throw new Error("标记原图尚未准备好，请重试或先导入画布");
-            const model = matchRemoteModel(platformDirectory.models, payload.config.model, "image");
-            const limit = selectImageModelParameters(model || undefined, payload.config).referenceImageLimit;
-            const check = checkImageMaterialSpecs(limit, [{ bytes: original.size, mimeType: original.type }]);
-            if (check.message) throw new Error(check.message);
-        }
         await waitForSpatialGestureEnd(signal);
         assertActive();
         const childId = generate ? nanoid() : null;
@@ -252,7 +232,7 @@ export function useCanvasLocalImageActions({
             setDialogNodeId(childId);
             void generateNodeRef.current?.(childId, "image", prompt);
         }
-    }, [annotationTarget, blockNewAccountMediaRequest, connectionsRef, documentEditor, editorAccess, generateNodeRef, isAiConfigReady, mediaScope, nodesRef, pageScope, platformDirectory, projectId, setConnections, setDialogNodeId, setNodes, setSelectedConnectionId, setSelectedNodeIds, waitForSpatialGestureEnd]);
+    }, [annotationTarget, blockNewAccountMediaRequest, connectionsRef, documentEditor, editorAccess, generateNodeRef, isAiConfigReady, mediaScope, nodesRef, pageScope, projectId, setConnections, setDialogNodeId, setNodes, setSelectedConnectionId, setSelectedNodeIds, waitForSpatialGestureEnd]);
 
     const upscaleImageNode = useCallback(async (node: CanvasNodeData, params: CanvasImageUpscaleParams, signal: AbortSignal) => {
         const ids = await runLocalImageTool(node, { kind: "upscale", params }, signal);
@@ -321,8 +301,9 @@ export function useCanvasLocalImageActions({
                     options,
                 );
                 const image = result.images[0];
-                const uploaded = await uploadImage(image.blob || image.dataUrl, { signal: controller.signal });
-                const displayUrl = uploaded.url || (image.blob ? "" : image.dataUrl);
+                const prepared = await prepareImmediateGeneratedImage(image, { signal: controller.signal });
+                const uploaded = prepared.uploaded;
+                const displayUrl = prepared.displayUrl;
                 const historyRecord = recordCanvasMediaOutput({ status: "success", kind: "image", origin: "ai", source: "canvas-angle", canvasNodeId: canvasNodeHistoryKey(projectId, childId), title, prompt, model: generationConfig.model, storageKey: uploaded.storageKey, fallbackUrl: displayUrl, width: uploaded.width, height: uploaded.height, bytes: uploaded.bytes, mimeType: uploaded.mimeType });
                 const size = fitNodeSize(uploaded.width || imageConfig.width, uploaded.height || imageConfig.height, imageConfig.width, imageConfig.height);
                 if (result.error) message.warning(result.error);

@@ -63,6 +63,64 @@ const IMAGE_TIMEOUT_ERROR = "ImageTimeoutError";
 
 type ImageReadOptions = { signal?: AbortSignal; generatedDimensions?: { width: number; height: number } };
 
+export type ImmediateGeneratedImagePrepared = {
+    uploaded: UploadedImage;
+    displayUrl: string;
+    pendingRemoteUrl?: string;
+};
+
+function inferImageMimeTypeFromUrl(url: string): string {
+    const clean = String(url || "").split(/[?#]/)[0].toLowerCase();
+    if (clean.endsWith(".jpg") || clean.endsWith(".jpeg")) return "image/jpeg";
+    if (clean.endsWith(".webp")) return "image/webp";
+    if (clean.endsWith(".gif")) return "image/gif";
+    if (clean.endsWith(".avif")) return "image/avif";
+    if (clean.endsWith(".svg")) return "image/svg+xml";
+    return "image/png";
+}
+
+export async function prepareImmediateGeneratedImage(
+    image: { blob?: Blob; dataUrl: string },
+    options?: ImageReadOptions & { probeTimeoutMs?: number },
+): Promise<ImmediateGeneratedImagePrepared> {
+    if (image.blob || !/^https?:\/\//i.test(String(image.dataUrl || "").trim())) {
+        const uploaded = await uploadImage(image.blob || image.dataUrl, options);
+        return {
+            uploaded,
+            displayUrl: uploaded.url || (image.blob ? "" : image.dataUrl),
+        };
+    }
+
+    const remoteUrl = image.dataUrl.trim();
+    throwIfAborted(options?.signal);
+
+    let meta: { width: number; height: number } | null = null;
+    if (typeof window !== "undefined" && !options?.generatedDimensions) {
+        try {
+            meta = await readImageUrlMeta(withLocalProxy(remoteUrl), { signal: options?.signal }, options?.probeTimeoutMs ?? 900);
+        } catch {
+            throwIfAborted(options?.signal);
+            meta = null;
+        }
+    } else if (options?.generatedDimensions) {
+        meta = options.generatedDimensions;
+    }
+
+    throwIfAborted(options?.signal);
+
+    return {
+        uploaded: {
+            url: remoteUrl,
+            storageKey: undefined,
+            ...(meta ? { width: meta.width, height: meta.height } : {}),
+            bytes: 0,
+            mimeType: inferImageMimeTypeFromUrl(remoteUrl),
+        },
+        displayUrl: remoteUrl,
+        pendingRemoteUrl: remoteUrl,
+    };
+}
+
 export async function uploadImage(input: string | Blob, options?: ImageReadOptions): Promise<UploadedImage> {
     if (typeof input !== "string") return storeImage(input, options);
 
@@ -411,9 +469,6 @@ function materializeLocalImage(storageKey: string): Promise<Blob | null> {
         } catch (error) {
             const { publishCanvasLocalImageFailure } = await import("./canvas-upload-status");
             publishCanvasLocalImageFailure(value.scope, storageKey, true);
-            const { reportCanvasDiagnostic, canvasDiagnosticErrorCode } = await import("./canvas-change-diagnostics");
-            const separator = value.scope.indexOf(":");
-            if (separator > 0 && !value.scope.startsWith("local:")) reportCanvasDiagnostic({ ownerId: value.scope.slice(0, separator), localProjectId: value.scope.slice(separator + 1), category: "media", event: "local_image_result_failed", stage, code: canvasDiagnosticErrorCode(error), outcome: "failed" });
             throw error;
         }
     })();

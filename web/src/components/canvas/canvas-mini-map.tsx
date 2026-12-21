@@ -1,17 +1,29 @@
 import { APP_LAYERS } from "@/lib/app-layers";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
-import { getNodeDefinition } from "@/lib/canvas/node-registry";
+import { getNodeDefinition, useNodeRegistryVersion } from "@/lib/canvas/node-registry";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { type CanvasNodeData, type ViewportTransform } from "@/types/canvas";
 import { useCanvasLayout } from "./canvas-layout-context";
 import { resolveCanvasTouchChromeMetrics, canvasDesktopNavigationBottom } from "./canvas-touch-chrome";
 
-export function Minimap({ nodes, viewport, viewportSize, onViewportChange }: { nodes: CanvasNodeData[]; viewport: ViewportTransform; viewportSize: { width: number; height: number }; onViewportChange: (viewport: ViewportTransform) => void }) {
+export const Minimap = memo(function Minimap({
+    nodes,
+    viewport,
+    viewportSize,
+    onViewportChange,
+}: {
+    nodes: CanvasNodeData[];
+    viewport: ViewportTransform;
+    viewportSize: { width: number; height: number };
+    onViewportChange: (viewport: ViewportTransform) => void;
+}) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const registryVersion = useNodeRegistryVersion((state) => state.version);
     const { touch } = useCanvasLayout();
     const containerRef = useRef<HTMLDivElement>(null);
+    const canvasRef = useRef<HTMLCanvasElement>(null);
     const [isDragging, setIsDragging] = useState(false);
     const metrics = resolveCanvasTouchChromeMetrics(touch, viewportSize.width, viewportSize.height);
     const width = metrics.minimapWidth;
@@ -27,12 +39,12 @@ export function Minimap({ nodes, viewport, viewportSize, onViewportChange }: { n
         let maxX = -Infinity;
         let maxY = -Infinity;
 
-        nodes.forEach((node) => {
+        for (const node of nodes) {
             minX = Math.min(minX, node.position.x);
             minY = Math.min(minY, node.position.y);
             maxX = Math.max(maxX, node.position.x + node.width);
             maxY = Math.max(maxY, node.position.y + node.height);
-        });
+        }
 
         minX -= 500;
         minY -= 500;
@@ -53,24 +65,50 @@ export function Minimap({ nodes, viewport, viewportSize, onViewportChange }: { n
     }, [height, nodes, width]);
 
     const toMinimap = useCallback(
-        (worldX: number, worldY: number) => {
-            return {
-                x: (worldX - worldBounds.x) * scale + offset.x,
-                y: (worldY - worldBounds.y) * scale + offset.y,
-            };
-        },
+        (worldX: number, worldY: number) => ({
+            x: (worldX - worldBounds.x) * scale + offset.x,
+            y: (worldY - worldBounds.y) * scale + offset.y,
+        }),
         [offset.x, offset.y, scale, worldBounds.x, worldBounds.y],
     );
 
     const toWorld = useCallback(
-        (minimapX: number, minimapY: number) => {
-            return {
-                x: (minimapX - offset.x) / scale + worldBounds.x,
-                y: (minimapY - offset.y) / scale + worldBounds.y,
-            };
-        },
+        (minimapX: number, minimapY: number) => ({
+            x: (minimapX - offset.x) / scale + worldBounds.x,
+            y: (minimapY - offset.y) / scale + worldBounds.y,
+        }),
         [offset.x, offset.y, scale, worldBounds.x, worldBounds.y],
     );
+
+    useLayoutEffect(() => {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const dpr = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+        const pixelWidth = Math.max(1, Math.round(width * dpr));
+        const pixelHeight = Math.max(1, Math.round(height * dpr));
+        if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+        if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, width, height);
+        ctx.globalAlpha = 0.8;
+
+        for (const node of nodes) {
+            const x = (node.position.x - worldBounds.x) * scale + offset.x;
+            const y = (node.position.y - worldBounds.y) * scale + offset.y;
+            const w = Math.max(node.width * scale, 2);
+            const h = Math.max(node.height * scale, 2);
+            ctx.fillStyle = getNodeDefinition(node.type)?.minimapColor || theme.node.muted;
+            if (typeof ctx.roundRect === "function") {
+                ctx.beginPath();
+                ctx.roundRect(x, y, w, h, 1);
+                ctx.fill();
+            } else {
+                ctx.fillRect(x, y, w, h);
+            }
+        }
+    }, [height, nodes, offset.x, offset.y, registryVersion, scale, theme.node.muted, width, worldBounds.x, worldBounds.y]);
 
     const viewportRect = useMemo(() => {
         const vx = -viewport.x / viewport.k;
@@ -88,7 +126,7 @@ export function Minimap({ nodes, viewport, viewportSize, onViewportChange }: { n
         };
     }, [toMinimap, viewport.k, viewport.x, viewport.y, viewportSize.height, viewportSize.width]);
 
-    const updateViewportFromEvent = (event: React.PointerEvent) => {
+    const updateViewportFromEvent = (event: ReactPointerEvent) => {
         const rect = containerRef.current?.getBoundingClientRect();
         if (!rect) return;
 
@@ -122,26 +160,9 @@ export function Minimap({ nodes, viewport, viewportSize, onViewportChange }: { n
                 onPointerCancel={() => setIsDragging(false)}
                 onPointerLeave={() => setIsDragging(false)}
             >
-                {nodes.map((node) => {
-                    const pos = toMinimap(node.position.x, node.position.y);
-                    const color = getNodeDefinition(node.type)?.minimapColor || theme.node.muted;
-                    return (
-                        <div
-                            key={node.id}
-                            className="absolute rounded-[1px]"
-                            style={{
-                                left: pos.x,
-                                top: pos.y,
-                                width: Math.max(node.width * scale, 2),
-                                height: Math.max(node.height * scale, 2),
-                                backgroundColor: color,
-                                opacity: 0.8,
-                            }}
-                        />
-                    );
-                })}
+                <canvas ref={canvasRef} aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full" />
                 <div className="pointer-events-none absolute border" style={{ left: viewportRect.x, top: viewportRect.y, width: viewportRect.w, height: viewportRect.h, borderColor: theme.node.activeStroke, background: `${theme.node.activeStroke}18` }} />
             </div>
         </div>
     );
-}
+});

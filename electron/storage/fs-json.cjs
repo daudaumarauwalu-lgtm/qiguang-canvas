@@ -106,6 +106,21 @@ function copyDirRecursive(srcDir, destDir) {
     }
 }
 
+function isValidSavedProject(parsed) {
+    return Boolean(
+        parsed
+        && typeof parsed === "object"
+        && typeof parsed.id === "string"
+        && parsed.id.trim()
+        && Array.isArray(parsed.nodes)
+        && Array.isArray(parsed.connections)
+    );
+}
+
+function sortSavedProjects(results) {
+    return results.sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+}
+
 function readSavedProjectsFromDir(projectsDir) {
     if (!projectsDir || !fs.existsSync(projectsDir)) return [];
     const results = [];
@@ -113,18 +128,36 @@ function readSavedProjectsFromDir(projectsDir) {
         if (!entry.isFile()) continue;
         if (!entry.name.endsWith(".json") || entry.name.endsWith(".tmp")) continue;
         const parsed = readJsonSafe(path.join(projectsDir, entry.name));
-        if (
-            parsed
-            && typeof parsed === "object"
-            && typeof parsed.id === "string"
-            && parsed.id.trim()
-            && Array.isArray(parsed.nodes)
-            && Array.isArray(parsed.connections)
-        ) {
+        if (isValidSavedProject(parsed)) {
             results.push(parsed);
         }
     }
-    return results.sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+    return sortSavedProjects(results);
+}
+
+async function readSavedProjectsFromDirAsync(projectsDir) {
+    if (!projectsDir) return [];
+    let entries;
+    try {
+        entries = await fs.promises.readdir(projectsDir, { withFileTypes: true });
+    } catch {
+        return [];
+    }
+    const candidates = entries.filter(
+        (entry) => entry.isFile() && entry.name.endsWith(".json") && !entry.name.endsWith(".tmp"),
+    );
+    const parsedItems = await Promise.all(
+        candidates.map(async (entry) => {
+            try {
+                const raw = await fs.promises.readFile(path.join(projectsDir, entry.name), "utf8");
+                const parsed = JSON.parse(raw);
+                return isValidSavedProject(parsed) ? parsed : null;
+            } catch {
+                return null;
+            }
+        }),
+    );
+    return sortSavedProjects(parsedItems.filter(Boolean));
 }
 
 function sanitizeStateFileName(name) {
@@ -147,53 +180,16 @@ async function writeStateJson(stateDir, name, data) {
     return { ok: true, filePath: target };
 }
 
-function assistantFilePath(assistantDir, key) {
-    const cleanKey = String(key || "").trim();
-    if (!cleanKey) throw new Error("assistant key 不能为空");
-    const hash = crypto.createHash("sha256").update(cleanKey).digest("hex").slice(0, 10);
-    const slug = cleanKey
-        .replace(/[^a-zA-Z0-9_-]/g, "_")
-        .replace(/_+/g, "_")
-        .replace(/^_|_$/g, "")
-        .slice(0, 48) || "session";
-    return path.join(assistantDir, `${slug}_${hash}.json`);
-}
-
-function readAssistantState(assistantDir, key) {
-    const target = assistantFilePath(assistantDir, key);
-    const parsed = readJsonSafe(target, null);
-    if (!parsed || typeof parsed !== "object") return null;
-    return Object.prototype.hasOwnProperty.call(parsed, "value") ? parsed.value : null;
-}
-
-async function writeAssistantState(assistantDir, key, value) {
-    const target = assistantFilePath(assistantDir, key);
-    if (value === null || value === undefined) {
-        try {
-            if (fs.existsSync(target)) await fs.promises.unlink(target);
-        } catch {}
-        return { ok: true, filePath: target };
-    }
-    await writeJsonSafeAsync(target, {
-        schemaVersion: 1,
-        key: String(key),
-        updatedAt: new Date().toISOString(),
-        value,
-    });
-    return { ok: true, filePath: target };
-}
-
-function listAssistantStates(assistantDir) {
-    if (!assistantDir || !fs.existsSync(assistantDir)) return [];
-    const results = [];
-    for (const entry of fs.readdirSync(assistantDir, { withFileTypes: true })) {
-        if (!entry.isFile() || !entry.name.endsWith(".json") || entry.name.endsWith(".tmp")) continue;
-        const parsed = readJsonSafe(path.join(assistantDir, entry.name), null);
-        if (parsed && typeof parsed === "object" && typeof parsed.key === "string" && Object.prototype.hasOwnProperty.call(parsed, "value")) {
-            results.push({ key: parsed.key, value: parsed.value });
+function isUnsafeExportDirectory(targetDir, forbiddenRoots) {
+    const resolvedTarget = path.resolve(targetDir).toLowerCase();
+    for (const root of forbiddenRoots || []) {
+        if (!root) continue;
+        const resolvedRoot = path.resolve(root).toLowerCase();
+        if (resolvedTarget === resolvedRoot || resolvedTarget.startsWith(`${resolvedRoot}${path.sep}`)) {
+            return true;
         }
     }
-    return results;
+    return false;
 }
 
 module.exports = {
@@ -206,9 +202,8 @@ module.exports = {
     writeJsonSafeAsync,
     copyDirRecursive,
     readSavedProjectsFromDir,
+    readSavedProjectsFromDirAsync,
     readStateJson,
     writeStateJson,
-    readAssistantState,
-    writeAssistantState,
-    listAssistantStates,
+    isUnsafeExportDirectory,
 };

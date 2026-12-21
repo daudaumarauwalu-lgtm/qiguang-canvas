@@ -7,10 +7,8 @@ import i18n from "@/i18n";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { computeMediaSize, inferMediaRatio, inferMediaScale, mediaRatioOptions, mediaScaleOptions } from "@/lib/media-size";
 import type { AiConfig } from "@/stores/use-config-store";
-import { usePlatformModelDirectory } from "@/hooks/use-platform-model-directory";
 import { imageLevelLabels, IMAGE_COUNT_MARKS, IMAGE_QUALITY_VALUES, imageParameterPatch, normalizeImageCount, selectImageModelParameters } from "@/lib/platform-model-parameters";
 import { resolveLocalImageModelParameters } from "@/lib/midjourney-local";
-import { matchRemoteModel } from "@/services/platform-model-directory";
 import { AspectRatioOptions } from "@/components/aspect-ratio-options";
 import { ParameterSlider } from "@/components/parameter-slider";
 import { HelpTooltip } from "@/components/settings-help";
@@ -44,14 +42,11 @@ type ImageSettingKey = Parameters<ImageSettingsPanelProps["onConfigChange"]>[0];
 export function ImageSettingsPanel({ config, model: selectedModel, onConfigChange, onImageVariantChange, onImageOutputFormatChange, theme, showTitle = true, synchronizeDefaults = true, parameterNotice, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: ImageSettingsPanelProps) {
     const { t } = useTranslation();
     const targetModel = selectedModel || config.imageModel;
-    const directory = usePlatformModelDirectory(config.channelMode === "remote");
-    const matchedPlatformModel = matchRemoteModel(directory.models, targetModel, "image") || null;
-    const localPlatformModel = config.channelMode !== "remote" ? resolveLocalImageModelParameters(config, targetModel) : undefined;
-    const effectivePlatformModel = config.channelMode === "remote" ? (matchedPlatformModel || undefined) : localPlatformModel;
-    const repairLocal = config.channelMode !== "remote" && Boolean(effectivePlatformModel);
+    const effectivePlatformModel = resolveLocalImageModelParameters(config, targetModel);
+    const repairLocal = Boolean(effectivePlatformModel);
     const remoteView = effectivePlatformModel ? selectImageModelParameters(effectivePlatformModel, config, repairLocal) : null;
     const isSingleRemoteCount = remoteView?.countMarks.length === 1;
-    const localCount = config.channelMode === "remote" ? 1 : normalizeImageCount(config.count);
+    const localCount = normalizeImageCount(config.count);
     useEffect(() => {
         if (!synchronizeDefaults || !remoteView?.hasPublicConfig) return;
         const patch = imageParameterPatch(effectivePlatformModel, config, repairLocal);
@@ -61,17 +56,14 @@ export function ImageSettingsPanel({ config, model: selectedModel, onConfigChang
     }, [config, onConfigChange, effectivePlatformModel, remoteView?.hasPublicConfig, repairLocal, synchronizeDefaults]);
     useEffect(() => {
         if (synchronizeDefaults && !remoteView?.hasPublicConfig && config.count !== String(localCount)) {
-            if (config.channelMode === "local") onConfigChange("count", String(localCount));
+            onConfigChange("count", String(localCount));
         }
-    }, [config.channelMode, config.count, localCount, onConfigChange, remoteView?.hasPublicConfig, synchronizeDefaults]);
-    if (config.channelMode === "remote" && !remoteView?.hasPublicConfig)
-        return parameterNotice !== undefined ? <>{parameterNotice}</> : <RemoteModelParametersNotice theme={theme} className={className} message={directory.status === "error" ? directory.error : directory.status === "loading" ? "模型列表加载中" : "当前远程模型没有公开参数"} onRetry={directory.status === "error" ? directory.retry : undefined} />;
+    }, [config.count, localCount, onConfigChange, remoteView?.hasPublicConfig, synchronizeDefaults]);
     if (remoteView?.hasPublicConfig)
         return (
             <ImageSettingsTheme theme={theme}>
                 <div className={className} style={{ color: theme.node.text }}>
                     {showTitle ? <div className="text-lg font-semibold">{t("settingsPanels.image.title")}</div> : null}
-                    {config.channelMode === "remote" ? <RemoteDirectoryRefreshNotice status={directory.status} error={directory.error} onRetry={directory.retry} /> : null}
                     {parameterNotice !== undefined ? parameterNotice : remoteView.invalidReason ? <div role="status" className="text-xs leading-5">{remoteView.invalidReason}</div> : null}
                     {remoteView.variants.length ? <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.version")}</SettingTitle> : null}
                     {remoteView.variants.length ? (
@@ -135,7 +127,7 @@ export function ImageSettingsPanel({ config, model: selectedModel, onConfigChang
                 </div>
             </ImageSettingsTheme>
         );
-    const localCountMarks = config.channelMode === "remote" ? [1] : IMAGE_COUNT_MARKS;
+    const localCountMarks = IMAGE_COUNT_MARKS;
     const activeSize = config.size || "1:1";
     const selectedScale = inferMediaScale(activeSize);
     const selectedRatio = inferMediaRatio(activeSize, config.imageAspectRatio || "1:1");
@@ -194,15 +186,6 @@ export function ImageSettingsPanel({ config, model: selectedModel, onConfigChang
             </div>
         </ImageSettingsTheme>
     );
-}
-
-function RemoteModelParametersNotice({ theme, className, message, onRetry }: { theme: CanvasTheme; className: string; message: string; onRetry?: () => Promise<void> }) {
-    return <ImageSettingsTheme theme={theme}><div className={className} style={{ color: theme.node.text }}><div className="flex items-center justify-between gap-3 text-sm"><span>{message}</span>{onRetry ? <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => void onRetry()}>重试</button> : null}</div></div></ImageSettingsTheme>;
-}
-
-export function RemoteDirectoryRefreshNotice({ status, error, onRetry }: { status: "idle" | "loading" | "ready" | "error"; error: string; onRetry: () => Promise<void> }) {
-    if (status === "ready" || status === "idle") return null;
-    return <div className="flex items-center justify-between gap-3 text-xs opacity-75"><span>{status === "error" ? error : "模型目录刷新中"}</span>{status === "error" ? <button type="button" className="rounded border px-2 py-1" onClick={() => void onRetry()}>重试</button> : null}</div>;
 }
 
 export function ImageSettingsTheme({ theme, children }: { theme: CanvasTheme; children: ReactNode }) {

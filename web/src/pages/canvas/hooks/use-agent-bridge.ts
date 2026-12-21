@@ -30,6 +30,7 @@ type AgentBridgeParams = {
     setSelectedConnectionId: Dispatch<SetStateAction<string | null>>;
     setViewport: Dispatch<SetStateAction<ViewportTransform>>;
     setContextMenu: Dispatch<SetStateAction<ContextMenuState | null>>;
+    interactionActive?: boolean;
 };
 
 /**
@@ -37,7 +38,7 @@ type AgentBridgeParams = {
  * to the Agent store for the local Codex panel. All members except applyAgentOps are internal.
  */
 export function useAgentBridge(params: AgentBridgeParams) {
-    const { pageScope, projectId, title, nodes, connections, selectedNodeIds, viewport, nodesRef, connectionsRef, selectedNodeIdsRef, viewportRef, generateNodeRef, commitDocument, setSelectedNodeIds, setSelectedConnectionId, setViewport, setContextMenu } =
+    const { pageScope, projectId, title, nodes, connections, selectedNodeIds, viewport, nodesRef, connectionsRef, selectedNodeIdsRef, viewportRef, generateNodeRef, commitDocument, setSelectedNodeIds, setSelectedConnectionId, setViewport, setContextMenu, interactionActive = false } =
         params;
     const { editable, canEdit } = useCanvasEditorAccess();
     const location = useLocation();
@@ -119,8 +120,9 @@ export function useAgentBridge(params: AgentBridgeParams) {
         });
     }, [applyAgentOps, editable, navigationReady, pageScope.signal, setAgentCanvasContext, target]);
     useEffect(() => {
+        if (interactionActive) return;
         publishContext();
-    }, [nodes, connections, selectedNodeIds, projectTitle, publishContext]);
+    }, [nodes, connections, selectedNodeIds, projectTitle, publishContext, interactionActive]);
     useEffect(() => {
         if (publishedViewportRef.current === viewport) return;
         // Pan/zoom changes no document data. Notify the Agent once motion settles;

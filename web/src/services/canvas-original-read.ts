@@ -4,6 +4,7 @@ import { isDesktopMediaAvailable } from "@/services/desktop-media-storage";
 import { canvasCloudMediaContentPathForStorageKey, canvasMediaImportSource } from "@/services/canvas-cloud-media-identity";
 import { resolveCanvasPreviewContent } from "@/services/canvas-media-preview-source";
 import { canvasOriginalPersistence, ORIGINAL_FILE_BYTES } from "@/services/canvas-original-persistence";
+import { withLocalProxy } from "@/stores/use-config-store";
 
 /** Milestones belong to the underlying read, including time before a shared consumer joins. */
 export type CanvasOriginalReadState = {
@@ -196,8 +197,9 @@ async function readOriginal(storageKey: string | undefined, options: OriginalOpt
     signal?.throwIfAborted();
     let response: Response;
     const sourceKind = cloudPath ? "cloud" : "url";
+    const fetchTarget = !cloudPath && /^https?:\/\//i.test(source) ? withLocalProxy(source) : source;
     mark("connecting", sourceKind);
-    try { response = await fetch(source, { credentials: "same-origin", signal }); }
+    try { response = await fetch(fetchTarget, { credentials: "same-origin", signal }); }
     catch { signal?.throwIfAborted(); throw originalReadError("网络读取失败，请检查网络后重试", "CANVAS_ORIGINAL_NETWORK", "headers", sourceKind); }
     signal?.throwIfAborted();
     if (!response.ok) {
@@ -291,7 +293,8 @@ export async function readCanvasOriginalMetadata(storageKey: string | undefined,
     const source = canvasCloudMediaContentPathForStorageKey(storageKey)
         || (options.scope ? await resolveCanvasPreviewContent({ scope: options.scope, storageKey, fallback: options.content, kind: "image" }, options.signal) : undefined) || options.content;
     if (!source) throw new Error("素材原件信息暂时不可用");
-    const response = await fetch(source, { method: "HEAD", credentials: "same-origin", signal: options.signal });
+    const headTarget = /^https?:\/\//i.test(source) ? withLocalProxy(source) : source;
+    const response = await fetch(headTarget, { method: "HEAD", credentials: "same-origin", signal: options.signal });
     if (!response.ok) throw Object.assign(new Error("素材原件信息读取失败"), { status: response.status });
     const mimeType = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
     if (!mimeType.startsWith("image/")) throw new Error("素材原件格式暂时无法确认");

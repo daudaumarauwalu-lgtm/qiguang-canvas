@@ -1,13 +1,13 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, ListFilter, Plus, Search } from "lucide-react";
 import { nanoid } from "nanoid";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { browserPreferenceStorage } from "@/lib/browser-preference-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useCanvasPreferencesStore } from "@/stores/canvas/use-canvas-preferences-store";
-import { listPromptLibrary, listSystemPrompts, mergePromptLibraryRead, type PromptLibraryItem } from "@/services/api/prompt-library";
+import type { PromptLibraryItem } from "@/services/api/prompt-library";
 import { readPromptLibraryDrafts, preservePromptLibraryDraft, type PromptLibraryDraft } from "@/services/prompt-library-draft";
+import { usePromptLibraryStore } from "@/stores/use-prompt-library-store";
 import { CanvasPromptLibraryEntry } from "./canvas-prompt-library-entry";
 import { CanvasPromptLibraryFrame } from "./canvas-prompt-library-frame";
 import { usePromptLibraryOrder } from "./use-prompt-library-order";
@@ -30,7 +30,6 @@ function PromptSnippetDisplaySwitch() {
 export const CanvasPromptLibraryPanel = memo(function CanvasPromptLibraryPanel({ open, accountId, onClose, onInsert }: { open: boolean; accountId: string; onClose: () => void; onInsert: (item: PromptLibraryItem) => boolean }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [expanded, setExpanded] = useState(() => browserPreferenceStorage.getItem(EXPANDED_KEY) === "true");
-    const client = useQueryClient();
     const [source, setSource] = useState<"mine" | "system">("mine");
     const scrollRef = useRef<HTMLDivElement>(null);
     const scrollPositions = useRef({ mine: 0, system: 0 });
@@ -43,23 +42,26 @@ export const CanvasPromptLibraryPanel = memo(function CanvasPromptLibraryPanel({
         setSource(next); setHint("");
     }, []);
     useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = scrollPositions.current[source]; }, [source]);
-    const systemVersion = useRef<string | undefined>(undefined);
-    const systemQuery = useQuery({ queryKey: ["canvas-system-prompts", accountId], queryFn: async ({ signal }) => {
-        const key = ["canvas-system-prompts", accountId];
-        const before = client.getQueryData<PromptLibraryItem[]>(key) || [];
-        const response = await listSystemPrompts(signal, systemVersion.current);
-        systemVersion.current = response.version;
-        const current = client.getQueryData<PromptLibraryItem[]>(key) || [];
-        return response.unchanged ? current : mergePromptLibraryRead(before, current, response.items!);
-    }, staleTime: 0, enabled: open && source === "system",
-       refetchOnWindowFocus: false, refetchOnReconnect: false });
-    const query = useQuery({ queryKey: ["canvas-prompt-library", accountId], queryFn: async ({ signal }) => {
-        const key = ["canvas-prompt-library", accountId];
-        const before = client.getQueryData<PromptLibraryItem[]>(key) || [];
-        const latest = await listPromptLibrary(signal);
-        return mergePromptLibraryRead(before, client.getQueryData<PromptLibraryItem[]>(key) || [], latest);
-    // A recovered write can populate the cache while closed; it is not a full list.
-    }, staleTime: 0, enabled: open });
+    const mineBucket = usePromptLibraryStore((state) => state.buckets[`mine:${accountId}`]);
+    const systemBucket = usePromptLibraryStore((state) => state.buckets[`system:${accountId}`]);
+    useEffect(() => {
+        if (open) void usePromptLibraryStore.getState().fetchMine(accountId);
+    }, [accountId, open]);
+    useEffect(() => {
+        if (open && source === "system") void usePromptLibraryStore.getState().fetchSystem(accountId);
+    }, [accountId, open, source]);
+    const query = {
+        data: mineBucket?.data,
+        isPending: mineBucket ? mineBucket.isPending : open,
+        isError: Boolean(mineBucket?.isError),
+        refetch: () => usePromptLibraryStore.getState().fetchMine(accountId),
+    };
+    const systemQuery = {
+        data: systemBucket?.data,
+        isPending: systemBucket ? systemBucket.isPending : open && source === "system",
+        isError: Boolean(systemBucket?.isError),
+        refetch: () => usePromptLibraryStore.getState().fetchSystem(accountId),
+    };
     const [filtering, setFiltering] = useState(false);
     const deleted = useRef<PromptLibraryItem[]>([]);
     const restoring = useRef(false);
@@ -92,17 +94,17 @@ export const CanvasPromptLibraryPanel = memo(function CanvasPromptLibraryPanel({
     const publish = useCallback(
         (saved: PromptLibraryItem, sourceId?: string) => {
             setDrafts(previous => previous.filter(draft => draft.item.id !== saved.id && draft.item.id !== sourceId));
-            client.setQueryData<PromptLibraryItem[]>([saved.source === "system" ? "canvas-system-prompts" : "canvas-prompt-library", accountId], (previous) => {
+            usePromptLibraryStore.getState().setItems(saved.source === "system" ? "system" : "mine", accountId, (previous) => {
                 const items = (previous || []).filter(item => item.id !== sourceId || item.id === saved.id);
                 return items.some((item) => item.id === saved.id) ? items.map((item) => (item.id === saved.id ? { ...saved, sortOrder: item.sortOrder } : item)) : [...items, saved];
             });
         },
-        [client, accountId],
+        [accountId],
     );
     const remove = useCallback(
         (item: PromptLibraryItem) => {
             const id = item.id;
-            const latest = client.getQueryData<PromptLibraryItem[]>(["canvas-prompt-library", accountId]);
+            const latest = usePromptLibraryStore.getState().getItems("mine", accountId);
             const position = latest ? [...latest].sort((a, b) => a.sortOrder - b.sortOrder).findIndex(saved => saved.id === id) : -1;
             deleted.current.push({ ...item, sortOrder: position >= 0 ? position : item.sortOrder });
             const active = document.activeElement as HTMLElement | null;
@@ -110,7 +112,7 @@ export const CanvasPromptLibraryPanel = memo(function CanvasPromptLibraryPanel({
                 document.querySelector<HTMLElement>("[data-canvas-prompt-library]")?.focus({ preventScroll: true });
             }
             for (const [key, session] of sessions.current) if (session.read().item.id === id) sessions.current.delete(key);
-            client.setQueryData<PromptLibraryItem[]>(["canvas-prompt-library", accountId], (previous) => previous?.filter((item) => item.id !== id));
+            usePromptLibraryStore.getState().setItems("mine", accountId, (previous) => previous?.filter((entry) => entry.id !== id));
             setDrafts((previous) => previous.filter((draft) => draft.item.id !== id));
             setPending((previous) => {
                 const next = { ...previous };
@@ -118,16 +120,16 @@ export const CanvasPromptLibraryPanel = memo(function CanvasPromptLibraryPanel({
                 return next;
             });
         },
-        [client, accountId],
+        [accountId],
     );
     const fork = useCallback(
         (draft: PromptLibraryDraft, sourceId?: string) => {
             setDrafts((previous) => [...previous.filter(item => item.item.id !== sourceId), draft]);
             if (sourceId) setPending(previous => { const next = { ...previous }; delete next[sourceId]; return next; });
             switchSource("mine");
-            void client.invalidateQueries({ queryKey: ["canvas-prompt-library", accountId] });
+            void usePromptLibraryStore.getState().fetchMine(accountId);
         },
-        [client, accountId],
+        [accountId, switchSource],
     );
     const state = useCallback((id: string, dirty: boolean, read: () => PromptLibraryDraft, failed: boolean) => {
         sessions.current.set(id, { pending: dirty, read });
@@ -237,7 +239,7 @@ export const CanvasPromptLibraryPanel = memo(function CanvasPromptLibraryPanel({
             </div>
             {expanded && source === "mine" ? <p className="mb-2 text-xs opacity-60">{search ? "清空搜索后可调整完整列表顺序" : "拖动手柄或上下移动，顺序自动保存"}</p> : null}
             <div ref={scrollRef} className="thin-scrollbar min-h-0 flex-1 overflow-y-auto" data-prompt-library-scroll>
-                {accountId === "local" ? <p className="py-2 text-xs">请登录后使用账号提示词库</p> : activeQuery.isPending && !visibleItems.length ? <p className="py-2 text-xs">正在读取提示词…</p> : null}
+                {activeQuery.isPending && !visibleItems.length ? <p className="py-2 text-xs">正在读取提示词…</p> : null}
                 {activeQuery.isError ? (
                     <p role="alert" className="py-2 text-xs">
                         读取失败，已有提示词未更改。<button onClick={() => void activeQuery.refetch()}>重试</button>
@@ -300,7 +302,7 @@ export const CanvasPromptLibraryPanel = memo(function CanvasPromptLibraryPanel({
                         <button type="button" className={styles.control} aria-pressed={source === "mine"} onClick={() => switchSource("mine")}>我的</button>
                         <button type="button" className={styles.control} aria-pressed={source === "system"} onClick={() => switchSource("system")}>系统</button>
                     </div>
-                    <button type="button" disabled={!ready || accountId === "local" || query.isPending || query.isError} className={`${styles.control} !min-h-7 !px-2 !py-1 !text-xs ml-auto`} onClick={() => void add()}>
+                    <button type="button" disabled={!ready || query.isPending || query.isError} className={`${styles.control} !min-h-7 !px-2 !py-1 !text-xs ml-auto`} onClick={() => void add()}>
                         <Plus size={14} />
                         新建
                     </button>

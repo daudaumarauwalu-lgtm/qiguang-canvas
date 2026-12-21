@@ -67,7 +67,10 @@ export const CanvasConnectionHandles = memo(function CanvasConnectionHandles({ n
     const pendingPointerRef = useRef<PointerSample | null>(null);
 
     const handleNodes = useMemo(() => selectedNodeIds && selectedNodeIds.size > 1 ? nodes.filter((node) => !selectedNodeIds.has(node.id)) : nodes, [nodes, selectedNodeIds]);
-    const layout = useMemo(() => buildConnectionHandleLayout(handleNodes, viewport, (nodeType) => getNodeDefinition(nodeType)?.hasSourceHandle ?? true, viewportSize), [handleNodes, registryVersion, viewport, viewportSize]);
+    const layout = useMemo(
+        () => (suspended ? layoutRef.current : buildConnectionHandleLayout(handleNodes, viewport, (nodeType) => getNodeDefinition(nodeType)?.hasSourceHandle ?? true, viewportSize)),
+        [handleNodes, registryVersion, suspended, viewport, viewportSize],
+    );
     const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
     layoutRef.current = layout;
 

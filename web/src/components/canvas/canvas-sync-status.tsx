@@ -6,13 +6,10 @@ import { useTranslation } from "react-i18next";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { canvasSyncStatusModel, type CanvasSyncStatusInput } from "@/lib/canvas/canvas-sync-status";
 import { useThemeStore } from "@/stores/use-theme-store";
-import { useUserStore } from "@/stores/use-user-store";
-import { CanvasSaveTimingDiagnostics } from "./canvas-save-timing-diagnostics";
 import { canvasPopoverLayout } from "./canvas-popover-layout";
 
 export function CanvasSyncStatus({ label = "本地自动保存", onRetrySave, lastSavedAt, ...input }: CanvasSyncStatusInput & { historyDiagnosticScope?: { accountId: string; projectId: string }; label?: string; lastSavedAt?: number; onRetrySave?: () => Promise<void> }) {
     const { t } = useTranslation();
-    const timingAccountId = useUserStore(state => state.user?.id);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [open, setOpen] = useState(false);
     const [retrying, setRetrying] = useState(false);
@@ -113,7 +110,6 @@ export function CanvasSyncStatus({ label = "本地自动保存", onRetrySave, la
                                       : retrying ? "正在保存…" : "立即手动保存 (Ctrl+S)"}
                               </button>
                           )}
-                          <CanvasSaveTimingDiagnostics key={timingAccountId || "anonymous"} />
                       </section>,
                       document.body,
                   )

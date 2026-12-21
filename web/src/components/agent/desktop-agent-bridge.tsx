@@ -95,15 +95,6 @@ function summarizeSnapshot(snapshot: CanvasAgentSnapshot | CanvasProject, includ
     };
 }
 
-function base64ToBlob(base64: string, mimeType: string) {
-    const binary = atob(base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i += 1) {
-        bytes[i] = binary.charCodeAt(i);
-    }
-    return new Blob([bytes], { type: mimeType || "application/octet-stream" });
-}
-
 async function blobToBase64(blob: Blob) {
     const buffer = await blob.arrayBuffer();
     const bytes = new Uint8Array(buffer);
@@ -319,42 +310,34 @@ export function DesktopAgentBridge() {
                         let metadata: CanvasNodeMetadata | undefined;
 
                         if (item.filePath && item.filePath.trim()) {
-                            if (typeof api.importLocalMediaFileForAgent === "function") {
-                                // Fast path: copy directly on disk into data/media/ without 700MB base64 IPC round-trip.
-                                const direct = await api.importLocalMediaFileForAgent(item.filePath);
-                                guessedKind = guessedKind || direct.kind;
-                                defaultTitle = defaultTitle || direct.fileName;
-                                if (guessedKind === "video") {
-                                    const url = (await resolveMediaUrl(direct.storageKey)) || undefined;
-                                    const meta = url ? await readMediaMeta(url, "video").catch(() => ({} as { width?: number; height?: number; durationMs?: number })) : {};
-                                    const uploaded = { storageKey: direct.storageKey, url, bytes: direct.bytes, mimeType: direct.mimeType, ...meta };
-                                    size = uploaded.width && uploaded.height ? fitNodeSize(uploaded.width, uploaded.height) : agentCanvasGenerationSize("16:9", "video");
-                                    metadata = videoMetadata(uploaded);
-                                    defaultTitle = defaultTitle || "导入视频";
-                                } else if (guessedKind === "audio") {
-                                    const url = (await resolveMediaUrl(direct.storageKey)) || undefined;
-                                    const meta = url ? await readMediaMeta(url, "audio").catch(() => ({} as { durationMs?: number })) : {};
-                                    const uploaded = { storageKey: direct.storageKey, url, bytes: direct.bytes, mimeType: direct.mimeType, ...meta };
-                                    size = agentCanvasGenerationSize(undefined, "audio");
-                                    metadata = audioMetadata(uploaded);
-                                    defaultTitle = defaultTitle || "导入音频";
-                                } else {
-                                    const url = (await resolveImageUrl(direct.storageKey)) || undefined;
-                                    const meta = url ? await readImageUrlMeta(url).catch(() => null) : null;
-                                    const uploaded = { storageKey: direct.storageKey, url, bytes: direct.bytes, mimeType: direct.mimeType, ...(meta || {}) };
-                                    size = fitNodeSize(uploaded.width || 1024, uploaded.height || 1024);
-                                    metadata = imageMetadata(uploaded);
-                                    defaultTitle = defaultTitle || "导入图片";
-                                }
+                            if (typeof api.importLocalMediaFileForAgent !== "function") {
+                                throw new Error("当前桌面环境不支持导入本地媒体文件");
+                            }
+                            // Copy directly on disk into data/media/ without base64 IPC round-trip.
+                            const direct = await api.importLocalMediaFileForAgent(item.filePath);
+                            guessedKind = guessedKind || direct.kind;
+                            defaultTitle = defaultTitle || direct.fileName;
+                            if (guessedKind === "video") {
+                                const url = (await resolveMediaUrl(direct.storageKey)) || undefined;
+                                const meta = url ? await readMediaMeta(url, "video").catch(() => ({} as { width?: number; height?: number; durationMs?: number })) : {};
+                                const uploaded = { storageKey: direct.storageKey, url, bytes: direct.bytes, mimeType: direct.mimeType, ...meta };
+                                size = uploaded.width && uploaded.height ? fitNodeSize(uploaded.width, uploaded.height) : agentCanvasGenerationSize("16:9", "video");
+                                metadata = videoMetadata(uploaded);
+                                defaultTitle = defaultTitle || "导入视频";
+                            } else if (guessedKind === "audio") {
+                                const url = (await resolveMediaUrl(direct.storageKey)) || undefined;
+                                const meta = url ? await readMediaMeta(url, "audio").catch(() => ({} as { durationMs?: number })) : {};
+                                const uploaded = { storageKey: direct.storageKey, url, bytes: direct.bytes, mimeType: direct.mimeType, ...meta };
+                                size = agentCanvasGenerationSize(undefined, "audio");
+                                metadata = audioMetadata(uploaded);
+                                defaultTitle = defaultTitle || "导入音频";
                             } else {
-                                const fileData = await api.readLocalFileForAgent(item.filePath);
-                                sourceInput = base64ToBlob(fileData.bufferBase64, fileData.mimeType);
-                                defaultTitle = defaultTitle || fileData.fileName;
-                                if (!guessedKind) {
-                                    if (fileData.mimeType.startsWith("video/")) guessedKind = "video";
-                                    else if (fileData.mimeType.startsWith("audio/")) guessedKind = "audio";
-                                    else guessedKind = "image";
-                                }
+                                const url = (await resolveImageUrl(direct.storageKey)) || undefined;
+                                const meta = url ? await readImageUrlMeta(url).catch(() => null) : null;
+                                const uploaded = { storageKey: direct.storageKey, url, bytes: direct.bytes, mimeType: direct.mimeType, ...(meta || {}) };
+                                size = fitNodeSize(uploaded.width || 1024, uploaded.height || 1024);
+                                metadata = imageMetadata(uploaded);
+                                defaultTitle = defaultTitle || "导入图片";
                             }
                         } else if (item.url && item.url.trim()) {
                             sourceInput = item.url.trim();

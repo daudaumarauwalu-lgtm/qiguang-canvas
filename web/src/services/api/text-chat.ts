@@ -13,8 +13,6 @@ import {
 } from "./api-client-helpers";
 import { runCustomModelTemplate } from "./custom-template-runner";
 import { runModelPlugin } from "./model-plugin";
-import { requestPlatformChat, resolvePlatformModelId } from "./platform";
-import { assertPlatformRemoteCapability } from "./platform-boundary";
 import { humanizeUpstreamRelayError } from "./qiguang-media";
 
 export type AiTextMessage = {
@@ -494,14 +492,6 @@ async function requestGeminiStreamingResponse(config: AiConfig, body: Record<str
 }
 
 export async function requestImageQuestion(config: AiConfig, messages: AiTextMessage[], onDelta: (text: string) => void, options?: { signal?: AbortSignal }) {
-    if (config.channelMode === "remote") {
-        const modelId = await resolvePlatformModelId(config, config.model || config.textModel, "text");
-        if (!modelId) throw new Error("模型目录不可用，请重新选择模型");
-        const answer = await requestPlatformChat(modelId, messages, options?.signal) || apiText("noContent");
-        onDelta(answer);
-        return answer;
-    }
-    assertPlatformRemoteCapability(config, "text");
     const requestConfig = resolveModelRequestConfig(config, config.model || config.textModel);
     const selectedTextModel = config.model || config.textModel;
     const textTemplate = resolveModelTemplate(config, selectedTextModel);

@@ -16,8 +16,8 @@ export const router = createBrowserRouter([
             </UserLayout>
         ),
         children: [
-            { path: "/image", lazy: async () => ({ Component: (await import("@/pages/image")).default }) },
-            { path: "/video", lazy: async () => ({ Component: (await import("@/pages/video")).default }) },
+            { path: "/image", loader: () => redirect("/canvas") },
+            { path: "/video", loader: () => redirect("/canvas") },
             { path: "/assets", lazy: async () => ({ Component: (await import("@/pages/assets")).default }) },
             { path: "/canvas", lazy: async () => ({ Component: (await import("@/pages/canvas")).default }) },
             { path: "/canvas/:id", lazy: async () => ({ Component: (await import("@/pages/canvas/project")).default }) },

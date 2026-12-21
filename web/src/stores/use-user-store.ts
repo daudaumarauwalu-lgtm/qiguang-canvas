@@ -1,14 +1,19 @@
 import { create } from "zustand";
 
-import type { PlatformSession, PlatformSessionStatus, PlatformSessionUser } from "@/services/api/platform-session";
+export type LocalSessionStatus = "anonymous" | "authenticated" | "stale" | "blocked" | "unavailable";
 
-export type LocalUser = PlatformSessionUser;
+export type LocalUser = {
+    id: string;
+    name?: string | null;
+    email?: string | null;
+    image?: string | null;
+};
 
 type UserStore = {
     user: LocalUser | null;
-    sessionStatus: PlatformSessionStatus;
-    sessionFailure: PlatformSession["failure"] | null;
-    hydrateSession: (options?: { fresh?: boolean }) => Promise<PlatformSessionStatus>;
+    sessionStatus: LocalSessionStatus;
+    sessionFailure: { code?: string; message?: string } | null;
+    hydrateSession: (options?: { fresh?: boolean }) => Promise<LocalSessionStatus>;
     applyAccountProfile: (profile: Pick<LocalUser, "id" | "name" | "image">) => void;
     logoutDestination: "home" | "login" | null;
     clearLogoutDestination: () => void;

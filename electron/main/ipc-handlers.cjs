@@ -2,7 +2,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { clipboard, dialog, ipcMain, nativeImage, net, shell } = require("electron");
+const { clipboard, dialog, ipcMain, nativeImage, shell } = require("electron");
 const { testChannelConnection } = require("../local-proxy.cjs");
 const {
     checkGithubReleaseUpdate,
@@ -12,26 +12,18 @@ const {
     extractClipboardMediaFiles,
     guessMimeTypeFromExt,
     installAgentSkillFiles,
-    listAssistantStates,
+    isUnsafeExportDirectory,
     parseWindowsDropFilesBuffer,
     parseWindowsFileNameWBuffer,
-    readAssistantState,
     readJsonSafe,
-    readSavedProjectsFromDir,
+    readSavedProjectsFromDirAsync,
     readStateJson,
     saveCustomDataDirPointer,
-    writeAssistantState,
     writeJsonSafe,
     writeJsonSafeAsync,
     writeStateJson,
 } = require("../config-storage.cjs");
 
-const AGENT_ALLOWED_READ_EXTS = new Set([
-    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".avif",
-    ".mp4", ".mov", ".webm", ".mkv", ".m4v",
-    ".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac",
-    ".txt", ".md", ".markdown", ".json", ".csv",
-]);
 const AGENT_BLOCKED_EXPORT_EXTS = new Set([
     ".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".mjs", ".cjs", ".scr", ".dll", ".msi", ".com", ".lnk", ".pif", ".hta",
 ]);
@@ -44,12 +36,12 @@ function registerIpcHandlers(ctx) {
         configDir,
         projectsDir,
         stateDir,
-        assistantDir,
         agentExportsDir,
         channelsFile,
         updateFile,
         userPreferencesFile,
         skillDirPath,
+        chromiumFetch,
         getMainWindow,
         getMediaRepo,
         getVideoTranscoder,
@@ -105,7 +97,7 @@ function registerIpcHandlers(ctx) {
     });
 
     ipcMain.handle("qiguang:test-channel", (_event, channel) =>
-        testChannelConnection(channel, { fetchImpl: (url, init) => net.fetch(url, init) }),
+        testChannelConnection(channel, { fetchImpl: chromiumFetch }),
     );
 
     ipcMain.handle("qiguang:save-project-json", async (_event, project) => {
@@ -117,7 +109,7 @@ function registerIpcHandlers(ctx) {
     });
 
     ipcMain.handle("qiguang:list-backup-projects", () => {
-        return readSavedProjectsFromDir(projectsDir);
+        return readSavedProjectsFromDirAsync(projectsDir);
     });
 
     ipcMain.handle("qiguang:delete-project-json", (_event, projectId) => {
@@ -257,10 +249,6 @@ function registerIpcHandlers(ctx) {
     ipcMain.handle("qiguang:state-read", (_event, name) => readStateJson(stateDir, name));
     ipcMain.handle("qiguang:state-write", (_event, payload) => writeStateJson(stateDir, payload?.name, payload?.data));
 
-    ipcMain.handle("qiguang:assistant-read", (_event, key) => readAssistantState(assistantDir, key));
-    ipcMain.handle("qiguang:assistant-write", (_event, payload) => writeAssistantState(assistantDir, payload?.key, payload?.value));
-    ipcMain.handle("qiguang:assistant-list", () => listAssistantStates(assistantDir));
-
     ipcMain.handle("qiguang:preferences-read", () => {
         const savedPrefs = readJsonSafe(userPreferencesFile, null);
         return savedPrefs && typeof savedPrefs === "object" && savedPrefs.items && typeof savedPrefs.items === "object"
@@ -286,6 +274,7 @@ function registerIpcHandlers(ctx) {
             currentVersion: appVersion,
             updateConfig,
             channelsConfig: mergedChannels,
+            ...(typeof chromiumFetch === "function" ? { fetchImpl: chromiumFetch } : {}),
         });
     });
 
@@ -375,33 +364,6 @@ function registerIpcHandlers(ctx) {
         return { ok: !err, error: err || "" };
     });
 
-    ipcMain.handle("qiguang:agent-read-local-file", async (_event, rawPath) => {
-        const filePath = path.resolve(String(rawPath || "").trim());
-        if (!filePath || !fs.existsSync(filePath)) {
-            throw new Error(`找不到本地文件：${rawPath}`);
-        }
-        const ext = path.extname(filePath).toLowerCase();
-        if (!AGENT_ALLOWED_READ_EXTS.has(ext)) {
-            throw new Error(`出于安全限制，不允许读取此类型本地文件（${ext || "无扩展名"}），仅允许常见图片、视频、音频和文本文件`);
-        }
-        const stat = await fs.promises.stat(filePath);
-        if (!stat.isFile()) {
-            throw new Error(`目标路径不是有效文件：${rawPath}`);
-        }
-        if (stat.size > 200 * 1024 * 1024) {
-            throw new Error("单个文件超过 200MB 上限");
-        }
-        const buf = await fs.promises.readFile(filePath);
-        return {
-            ok: true,
-            filePath,
-            fileName: path.basename(filePath),
-            mimeType: guessMimeTypeFromExt(filePath),
-            bytes: buf.length,
-            bufferBase64: buf.toString("base64"),
-        };
-    });
-
     ipcMain.handle("qiguang:agent-import-local-media", async (_event, payload) => {
         const rawPath = typeof payload === "string" ? payload : payload?.filePath;
         const filePath = path.resolve(String(rawPath || "").trim());
@@ -451,6 +413,9 @@ function registerIpcHandlers(ctx) {
         const requestedDir = typeof payload?.outputDir === "string" && payload.outputDir.trim()
             ? path.resolve(payload.outputDir.trim())
             : agentExportsDir;
+        if (isUnsafeExportDirectory(requestedDir, [configDir, stateDir, projectsDir, path.dirname(process.execPath), process.env.SystemRoot])) {
+            throw new Error("出于安全保护，不允许将素材导出到配置目录或系统程序目录");
+        }
         ensureDir(requestedDir);
         const rawStem = String(payload?.suggestedName || `qiguang-${Date.now()}`)
             .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_")

@@ -1,8 +1,22 @@
 import { canvasGenerationKind } from "./canvas-generation-target-kind";
-import type { PlatformCanvasGenerationTargetDraft } from "@/services/api/platform-generation-request";
 import type { CanvasNodeData } from "@/types/canvas";
 import type { CanvasCloudSummary } from "@/types/canvas-cloud-sync";
 import type { CloudCanvasTaskSummary } from "./canvas-cloud-continuity";
+
+export type PlatformCanvasGenerationTargetDraft = Readonly<{
+    version: 1;
+    projectId: string;
+    nodeId: string;
+    baseRevision: string;
+    settingsSourceNodeId?: string;
+    supportedOptions?: readonly string[];
+    node: Readonly<{
+        type: "image" | "video" | "audio" | "panorama:viewer";
+        title: string;
+        position: Readonly<{ x: number; y: number }>;
+        size: Readonly<{ width: number; height: number }>;
+    }>;
+}>;
 
 type CloudTargetProject = {
     id: string;

@@ -11,7 +11,7 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import type { AiConfig } from "@/stores/use-config-store";
 import { canvasPopoverLayout } from "./canvas-popover-layout";
 import { useCanvasDismissablePopover } from "./use-canvas-dismissable-popover";
-import { selectAudioModelParameters, type PlatformModelParameters } from "@/lib/platform-model-parameters";
+import type { PlatformModelParameters } from "@/lib/platform-model-parameters";
 import { useAssetStore } from "@/stores/use-asset-store";
 
 export type CanvasAudioSettingKey = AudioSettingKey;
@@ -59,21 +59,15 @@ export function CanvasAudioSettingsPopover({ config, onConfigChange, onConfigPat
     useCanvasDismissablePopover({ open, triggerRef: buttonRef, panelRef, onClose: () => setOpen(false) });
 
     const panel = open && !disabled && buttonRect ? <AudioSettingsPortal buttonRect={buttonRect} anchor={buttonRef.current} panelRef={panelRef} placement={placement} theme={theme} config={config} platformModel={platformModel} section={section} onConfigChange={onConfigChange} onConfigPatch={onConfigPatch} /> : null;
-    const remoteView = config.channelMode === "remote" ? selectAudioModelParameters(platformModel, config) : null;
     const selectedAsset = config.audioCloneSampleAssetId ? useAssetStore.getState().assets.find((asset) => asset.id === config.audioCloneSampleAssetId && asset.kind === "audio") : undefined;
-    const sceneLabel = remoteView?.card?.lane === "speech"
-        ? remoteView?.voiceAction === "voice_design" ? "音色设计" : "文字转语音"
-        : remoteView?.card?.sceneLabel || remoteView?.card?.displayName || "音乐生成";
     const summary = section === "scene"
-        ? sceneLabel
+        ? "音乐生成"
         : section === "library"
             ? selectedAsset ? `我的 · ${selectedAsset.title}` : config.audioVoiceLibraryEntryId ? "已选音色" : config.audioCloneSampleAssetId ? "已选音频" : connectedAudioName ? `连线 · ${connectedAudioName}` : "选择音色"
             : section === "adjustment"
                 ? "调节"
                 : section === "language"
-                    ? remoteView?.languageOptions.find((item) => item.value === remoteView.languageHint)?.label || "语言"
-                : remoteView?.card
-                    ? sceneLabel
+                    ? "语言"
                     : `${audioVoiceLabel(config.audioVoice)} · ${audioFormatLabel(config.audioFormat)} · ${audioSpeedLabel(config.audioSpeed)}`;
     const Icon = section === "scene" ? AudioLines : section === "library" ? Library : section === "language" ? Languages : SlidersHorizontal;
     const button = <Button size="small" type="text" disabled={disabled} aria-label={section === "adjustment" ? "调节" : summary} className={buttonClassName || "!h-8 !max-w-[170px] !justify-start !rounded-full !px-2.5"} style={{ background: "transparent", boxShadow: "none", color: theme.node.text }} icon={<Icon className="size-3.5" />} onClick={() => setOpen((current) => !current)}>

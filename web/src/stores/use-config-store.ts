@@ -90,14 +90,6 @@ export type AiConfig = {
     proxyUrl: string;
 };
 
-export type WebdavSyncConfig = {
-    url: string;
-    username: string;
-    password: string;
-    directory: string;
-    lastSyncedAt: string;
-};
-
 export const CONFIG_STORE_KEY = "infinite-canvas:ai_config_store";
 const CHANNEL_MODEL_SEPARATOR = "::";
 const OPENAI_BASE_URL = "https://api.openai.com";
@@ -171,17 +163,8 @@ export const defaultConfig: AiConfig = {
     proxyUrl: desktopRuntimeInfo()?.proxyBaseUrl || DEFAULT_LOCAL_PROXY_URL,
 };
 
-export const defaultWebdavSyncConfig: WebdavSyncConfig = {
-    url: "",
-    username: "",
-    password: "",
-    directory: "infinite-canvas",
-    lastSyncedAt: "",
-};
-
 type ConfigStore = {
     config: AiConfig;
-    webdav: WebdavSyncConfig;
     updateSettings: UpdateSettings;
     updateConfig: <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
     applyChannelsManifest: (manifest: ChannelConfigManifest, persistToDisk?: boolean) => void;
@@ -489,7 +472,6 @@ export const useConfigStore = create<ConfigStore>()(
                       }
                     : defaultConfig,
             ),
-            webdav: defaultWebdavSyncConfig,
             updateSettings: startupManifest?.updateSettings || {},
             updateConfig: (key, value) => {
                 set((state) => {
@@ -538,11 +520,10 @@ export const useConfigStore = create<ConfigStore>()(
         }),
         {
             name: CONFIG_STORE_KEY,
-            partialize: (state) => ({ config: state.config, webdav: state.webdav, updateSettings: state.updateSettings }),
+            partialize: (state) => ({ config: state.config, updateSettings: state.updateSettings }),
             merge: (persisted, current) => {
                 const persistedState = (persisted || {}) as Partial<ConfigStore>;
                 const persistedConfig = (persistedState.config || {}) as Partial<AiConfig>;
-                const persistedWebdav = (persistedState.webdav || {}) as Partial<WebdavSyncConfig>;
                 const desktopManifest = initialDesktopManifest();
                 const mergedChannels =
                     desktopManifest && Array.isArray(desktopManifest.channels) && desktopManifest.channels.length
@@ -550,7 +531,6 @@ export const useConfigStore = create<ConfigStore>()(
                         : persistedConfig.channels;
                 return {
                     ...current,
-                    webdav: { ...defaultWebdavSyncConfig, ...persistedWebdav },
                     updateSettings: { ...(persistedState.updateSettings || {}), ...(desktopManifest?.updateSettings || {}) },
                     config: mergePersistedAiConfig({
                         ...(desktopManifest?.defaultModels || {}),

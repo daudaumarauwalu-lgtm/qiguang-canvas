@@ -1,7 +1,5 @@
 import { CanvasGifImage } from './canvas-gif-image';
 import { CanvasUploadStatus } from "./canvas-upload-status";
-import { nextCanvasEditStamp } from "@/services/canvas-edit-clock";
-import type { CanvasEditStamp } from "@/lib/canvas/canvas-edit-order";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { CanvasEditorLayerContext } from "./canvas-editor-layer";
@@ -44,7 +42,6 @@ import { CanvasNodeType, type CanvasGenerationCard, type CanvasNodeData, type Ca
 import type { CanvasNodeContext, CanvasPluginHost } from "@/types/canvas-plugin";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { useTranslation } from "react-i18next";
-import { isSubmissionUnknownRefundNotice } from "@/services/api/platform-generation-request";
 import { resolveCanvasGroupStyle } from "@/lib/canvas/canvas-group-style";
 
 type ResizeCorner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
@@ -102,7 +99,7 @@ export type CanvasNodeProps = {
     onResize: (nodeId: string, width: number, height: number, position?: Position, intent?: CanvasSnapResizeIntent) => void;
     onResizeEnd: (nodeId: string, reason?: CanvasNodeResizeEndReason) => void;
     onContentChange: (nodeId: string, content: string) => void;
-    onTitleChange: (nodeId: string, title: string, inputStamp?: CanvasEditStamp) => void;
+    onTitleChange: (nodeId: string, title: string) => void;
     onEditingFinished?: (nodeId: string) => void;
     onTitleEditingChange?: (nodeId: string, editing: boolean) => void;
     onToggleBatch?: (nodeId: string) => void;
@@ -263,7 +260,6 @@ export const CanvasNode = React.memo(function CanvasNode({
     const resolutionHeight = data.metadata?.naturalHeight || (readMediaSize?.identity === mediaIdentity ? readMediaSize.height : 0);
     const resolution = showMediaResolution && (data.type === CanvasNodeType.Image || data.type === CanvasNodeType.Video) && Number.isFinite(resolutionWidth) && Number.isFinite(resolutionHeight) && resolutionWidth > 0 && resolutionHeight > 0 ? `${Math.round(resolutionWidth)}×${Math.round(resolutionHeight)}` : "";
     const titleDraftRef = useRef(titleDraft);
-    const titleInputStampRef = useRef<CanvasEditStamp | undefined>(undefined);
     const contentDraftRef = useRef(contentDraft);
     const titleComposingRef = useRef(false);
     const contentComposingRef = useRef(false);
@@ -304,7 +300,7 @@ export const CanvasNode = React.memo(function CanvasNode({
             if (!editingTitleRef.current) return;
             const selection = control ? readCanvasNodeSelection(control) : titleSelectionRef.current;
             titleSelectionRef.current = selection;
-            captureCanvasNodeEdit(editSession, { nodeId: data.id, field: "title", draft: control?.value ?? titleDraftRef.current, selection, composing, inputStamp: titleInputStampRef.current });
+            captureCanvasNodeEdit(editSession, { nodeId: data.id, field: "title", draft: control?.value ?? titleDraftRef.current, selection, composing });
         },
         [data.id, editSession],
     );
@@ -329,7 +325,6 @@ export const CanvasNode = React.memo(function CanvasNode({
     const beginTitleEditing = useCallback(() => {
         if (!contentEnabled) return;
         const saved = readCanvasNodeEdit(editSession, data.id, "title");
-        titleInputStampRef.current = saved?.inputStamp;
         const draft = saved?.draft ?? data.title ?? "";
         titleDraftRef.current = draft;
         titleSelectionRef.current = saved?.selection ?? null;
@@ -378,7 +373,7 @@ export const CanvasNode = React.memo(function CanvasNode({
         editingTitleRef.current = false;
         setTitleDraft(title);
         setIsEditingTitle(false);
-        if (title !== data.title) onTitleChange(data.id, title, titleInputStampRef.current);
+        if (title !== data.title) onTitleChange(data.id, title);
         onEditingFinished?.(data.id);
     }, [data.id, data.title, editSession, onEditingFinished, onTitleChange, t]);
 
@@ -690,7 +685,6 @@ export const CanvasNode = React.memo(function CanvasNode({
                             className="h-6 min-w-0 flex-1 border-0 border-b border-dashed bg-transparent px-0 text-left text-xs font-medium outline-none"
                             style={{ borderColor: groupStyle?.frame || theme.node.muted, color: groupStyle?.title || theme.node.text, fontSize: "12px" }}
                             onChange={(event) => {
-                                if (!titleComposingRef.current) titleInputStampRef.current = nextCanvasEditStamp();
                                 titleDraftRef.current = event.target.value;
                                 setTitleDraft(event.target.value);
                                 captureTitleEdit(event.currentTarget);
@@ -702,7 +696,6 @@ export const CanvasNode = React.memo(function CanvasNode({
                             }}
                             onCompositionEnd={(event) => {
                                 titleComposingRef.current = false;
-                                titleInputStampRef.current = nextCanvasEditStamp();
                                 captureTitleEdit(event.currentTarget, false);
                             }}
                             onBlur={finishTitleEditing}
@@ -1026,7 +1019,7 @@ function ErrorContent({ node, theme, onRetry }: Pick<NodeContentRendererProps, "
     return (
         <div className="flex max-w-[260px] flex-col items-center gap-3 px-5 text-center">
             <div className="text-xs leading-5 text-red-300">{node.metadata?.errorDetails || t("canvas.node.failed")}</div>
-            {!isSubmissionUnknownRefundNotice(node.metadata?.errorDetails) ? <button
+            {onRetry ? <button
                 type="button"
                 className="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
                 style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}

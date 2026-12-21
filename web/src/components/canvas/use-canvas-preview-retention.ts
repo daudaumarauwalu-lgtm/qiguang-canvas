@@ -20,13 +20,14 @@ function previewKeys(nodes: CanvasNodeData[], scope: string) {
 // Only removal from this document evicts previews. Merely navigating away or
 // moving a node offscreen keeps bounded persistent thumbnails for return trips.
 // The cache itself protects shared live consumers; originals/undo stay untouched.
-export function useCanvasPreviewRetention(nodes: CanvasNodeData[], scope: string) {
+export function useCanvasPreviewRetention(nodes: CanvasNodeData[], scope: string, suspended = false) {
     const previous = useRef({ scope, keys: new Set<string>() });
     useEffect(() => {
+        if (suspended && previous.current.scope === scope) return;
         const keys = previewKeys(nodes, scope);
         if (previous.current.scope === scope) {
             for (const key of previous.current.keys) if (!keys.has(key)) invalidateMediaPreviewFamily(key);
         }
         previous.current = { scope, keys };
-    }, [nodes, scope]);
+    }, [nodes, scope, suspended]);
 }

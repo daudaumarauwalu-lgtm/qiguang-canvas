@@ -1,10 +1,7 @@
-import { platformGenerationProgress } from "./generation-progress";
-import { prepareReferenceDataUrls } from "./reference-preparation";
+import type { GenerationProgressObservation } from "./generation-progress";
 import axios from "axios";
-import { platformResultPreviews } from "./platform-result-preview";
 import { nanoid } from "nanoid";
 
-import i18n from "@/i18n";
 import { dataUrlToFile, readFileAsDataUrl } from "@/lib/image-utils";
 import { clampVideoSeconds, computeVideoSize, inferVideoRatio, videoSecondsRangeForModel } from "@/lib/media-size";
 import { resolveLocalVideoCapabilities } from "@/lib/local-video-capabilities";
@@ -12,7 +9,6 @@ import { isQiguangOfficialChannel } from "@/lib/qiguang-relay-preset";
 import { scheduleQiguangBalanceRefresh } from "@/stores/use-qiguang-balance-store";
 import { outboundReferenceImageToDataUrl, outboundReferenceImageToFile } from "@/lib/outbound-image-slim";
 import { outboundReferenceVideoToFile } from "@/lib/outbound-video-slim";
-import { imageToDataUrl } from "@/services/image-storage";
 import { humanizeUpstreamRelayError, isPublicHttpUrl, getCachedQiguangMediaUrl, uploadQiguangMediaFile } from "./qiguang-media";
 import { getMediaBlob, isMediaFetchAccessError, readMediaMeta, resolveMediaUrl, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import type { SegmentedDownloadProgress } from "@/services/segmented-media-download";
@@ -23,11 +19,6 @@ import { runCustomModelTemplate } from "./custom-template-runner";
 import { runModelPlugin } from "./model-plugin";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
-import { createPlatformGeneration, isPlatformErrorCode, platformVideoContentUrl, readPlatformVideoTask, resolvePlatformModelId } from "./platform";
-import { resolvePlatformModel } from "./platform";
-import { selectVideoModelParameters, videoPlatformParameters } from "@/lib/platform-model-parameters";
-import { assertPlatformGenerationIdentity, isClosedPlatformUnrecoverableTask, isConfirmedPlatformSubmissionUnknownRefund, isConfirmedPlatformTaskFailure, isPlatformSubmissionUnknownRefunded, platformSubmissionUnknownRefundMessage, platformTaskReviewRequired, platformGenerationTiming, throwIfPlatformSubmissionUnknown, withPlatformGenerationIdentity, type PlatformGenerationIdentityOptions } from "./platform-generation-request";
-import { createPlatformTaskObservation, isTransientPlatformTaskQueryError, PLATFORM_TASK_READ_TIMEOUT_MS, PLATFORM_VIDEO_OBSERVATION_TIMEOUT_MS, type PlatformTaskObservationOptions } from "./platform-task-observation";
 
 type VideoResponse = {
     id: string;
@@ -46,10 +37,15 @@ type VideoResponse = {
 type ApiVideoResponse = VideoResponse | { code?: number | string; data?: VideoResponse | null; msg?: string; message?: string; error?: string | { message?: string } };
 type ApiEnvelope<T> = T | { code?: number | string; data?: T | null; msg?: string; message?: string; error?: string | { message?: string } };
 type RequestOptions = { signal?: AbortSignal };
-type VideoMediaOptions = RequestOptions & PlatformGenerationIdentityOptions & PlatformTaskObservationOptions & { videos?: ReferenceVideo[]; audios?: ReferenceAudio[]; resolveReferenceVideo?: (video: ReferenceVideo, signal: AbortSignal) => Promise<string>; platformReadTimeoutMs?: number; onReviewResolved?: () => void | Promise<void>; onPreview?: (url: string, taskId: string) => void };
+type VideoMediaOptions = RequestOptions & {
+    videos?: ReferenceVideo[];
+    audios?: ReferenceAudio[];
+    onProgress?: (value: GenerationProgressObservation) => void;
+    onPreview?: (url: string, taskId: string) => void;
+};
 
 export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string; error?: string };
-export type VideoGenerationTask = { id: string; provider: "openai" | "gemini" | "plugin" | "platform"; model: string };
+export type VideoGenerationTask = { id: string; provider: "openai" | "gemini" | "plugin"; model: string };
 type GeminiInlineData = { bytesBase64Encoded: string; mimeType: string };
 type GeminiVideoOperation = {
     name?: string;
@@ -79,45 +75,7 @@ export async function requestVideoGeneration(config: AiConfig, prompt: string, r
     return waitForVideoGenerationTask(config, await createVideoGenerationTask(config, prompt, references, options), options);
 }
 
-/** Query the original platform task only; server-owned waiting and saving policy. */
-export async function waitForPlatformVideoTask(task: VideoGenerationTask, options?: VideoMediaOptions): Promise<VideoGenerationResult> {
-    // The server owns the admitted task's wait policy (including review and
-    // archival). A fresh browser session must not reset or shorten it.
-    // Explicit observation budgets remain available to bounded callers.
-    const observation = createPlatformTaskObservation(Infinity, options);
-    let recoveryAttempts = 0;
-    let recovering = false;
-    try {
-        for (;;) {
-            options?.signal?.throwIfAborted();
-            observation.throwIfExpired(task.id);
-            let state: VideoGenerationTaskState;
-            try {
-                state = await pollPlatformVideoTask(task, {
-                    ...options,
-                    platformReadTimeoutMs: Math.min(PLATFORM_TASK_READ_TIMEOUT_MS, observation.remainingMs()),
-                });
-            } catch (error) {
-                options?.signal?.throwIfAborted();
-                if (!isTransientPlatformTaskQueryError(error) || recoveryAttempts >= 2) throw error;
-                if (!recovering) { recovering = true; options?.onQueryRecovery?.(true); }
-                const wait = [1000, 3000][recoveryAttempts++];
-                await delay(Math.min(wait * (0.9 + Math.random() * 0.2), observation.remainingMs()), options?.signal);
-                observation.throwIfExpired(task.id);
-                continue;
-            }
-            if (recovering) { recovering = false; options?.onQueryRecovery?.(false); }
-            if (state.status === "completed") return state.result;
-            if (state.status === "failed") throw videoTaskFailed(state.error, state.needsReview);
-            await delay(Math.min(2500, observation.remainingMs()), options?.signal);
-        }
-    } finally {
-        if (recovering) options?.onQueryRecovery?.(false);
-    }
-}
-
 export async function waitForVideoGenerationTask(config: AiConfig, task: VideoGenerationTask, options?: VideoMediaOptions): Promise<VideoGenerationResult> {
-    if (task.provider === "platform") return waitForPlatformVideoTask(task, options);
     const channel = resolveModelChannel(config, task.model);
     const requestConfig = resolveModelRequestConfig(config, task.model);
     const isQiguang = isQiguangOfficialChannel(channel, requestConfig.baseUrl);
@@ -163,7 +121,6 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
     options?.signal?.throwIfAborted();
     const selectedModel = (config.model || config.videoModel).trim();
     const requestConfig = resolveModelRequestConfig(config, selectedModel);
-    if (requestConfig.channelMode === "remote") return createPlatformVideoTask(requestConfig, selectedModel, prompt, references, options);
     const template = resolveModelTemplate(config, selectedModel);
     if (template) return createCustomTemplateVideoTask(config, requestConfig, selectedModel, template, prompt, references, options);
     const script = resolveModelScript(config, selectedModel);
@@ -180,105 +137,9 @@ export async function pollVideoGenerationTask(config: AiConfig, task: VideoGener
         return entry ? { status: "completed", result: entry.result } : { status: "failed", error: apiText("pluginVideoExpired") };
     }
     const requestConfig = resolveModelRequestConfig(config, task.model);
-    if (task.provider === "platform") return pollPlatformVideoTask(task, options);
     assertVideoConfig(requestConfig, requestConfig.model);
     if (task.provider === "gemini") return pollGeminiVideoTask(requestConfig, task, options);
     return pollOpenAIVideoTask(requestConfig, task, options);
-}
-
-async function createPlatformVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], options?: VideoMediaOptions): Promise<VideoGenerationTask> {
-    references = references.map(reference => ({ ...reference }));
-    const videos = (options?.videos || []).map(video => ({ ...video }));
-    const audios = (options?.audios || []).map(audio => ({ ...audio }));
-    const modelId = await resolvePlatformModelId(config, model, "video");
-    if (!modelId) throw new Error("模型目录不可用，请重新选择模型");
-    const platformModel = await resolvePlatformModel(config, model, "video");
-    const selectionContext = { hasVideoInput: Boolean(videos.length) };
-    const parameterView = selectVideoModelParameters(platformModel ?? undefined, config, selectionContext);
-    if (parameterView.hasPublicConfig && !parameterView.isValid) throw new Error(parameterView.invalidReason || "当前视频参数不可用，请重新选择");
-    const parameters = platformModel ? videoPlatformParameters(platformModel, config, selectionContext) : {};
-    if (references.length || options?.videos?.length || options?.audios?.length) options?.onProgress?.({ stage: "preparing" });
-    const encoded = await prepareReferenceDataUrls([
-        ...references.map(image => ({ key: image.storageKey, read: (signal: AbortSignal) => imageToDataUrl(image, { signal }) })),
-        ...videos.map(video => ({ key: video.storageKey, read: (signal: AbortSignal) => {
-            if (!options?.resolveReferenceVideo) throw new Error("参考视频尚未关联到云端原件，请在画布中重新选择后重试；尚未提交生成");
-            return options.resolveReferenceVideo(video, signal);
-        } })),
-        ...audios.map(audio => ({ key: audio.storageKey, read: async (signal: AbortSignal) => readFileAsDataUrl(await referenceMediaToFile(audio, "ref.mp3", "invalidReferenceAudio", { signal }), { signal }) })),
-    ], options?.signal);
-    const referenceImages = encoded.slice(0, references.length);
-    const referenceVideos = encoded.slice(references.length, references.length + videos.length);
-    const referenceAudios = encoded.slice(references.length + videos.length);
-    options?.signal?.throwIfAborted();
-    const observation = createPlatformTaskObservation(PLATFORM_VIDEO_OBSERVATION_TIMEOUT_MS, options);
-    let taskId = "";
-    const payload = await withPlatformGenerationIdentity(options, async (identity) => {
-        options?.signal?.throwIfAborted();
-        taskId = identity.requestId;
-        observation.throwIfExpired(taskId);
-        options?.onProgress?.({ stage: "submitting" });
-        return createPlatformGeneration("videos", {
-            modelId,
-            prompt,
-            referenceImages,
-            referenceVideos,
-            referenceAudios,
-            parameters,
-            ...identity,
-        }, options?.signal, observation.remainingMs());
-    });
-    assertPlatformGenerationIdentity(payload, taskId);
-    await throwIfPlatformSubmissionUnknown(payload, taskId, options);
-    options?.onProgress?.(platformGenerationProgress(payload));
-    return { id: taskId, provider: "platform", model };
-}
-
-async function pollPlatformVideoTask(task: VideoGenerationTask, options?: VideoMediaOptions): Promise<VideoGenerationTaskState> {
-    let video;
-    try {
-        video = await readPlatformVideoTask(task.id, options?.signal, options?.platformReadTimeoutMs);
-    } catch (error) {
-        if (isConfirmedPlatformSubmissionUnknownRefund(error, task.id)) {
-            await options?.onTaskId?.(undefined);
-            const closed = Boolean(error && typeof error === "object" && (error as { submissionClosed?: unknown }).submissionClosed === true);
-            return { status: "failed", error: platformSubmissionUnknownRefundMessage(error), ...(closed ? {} : { needsReview: true as const }) };
-        }
-        if (isConfirmedPlatformTaskFailure(error, task.id)) return { status: "failed", error: error instanceof Error ? error.message : typeof (error as { message?: unknown })?.message === "string" ? (error as { message: string }).message : apiText("videoGenerationFailed") };
-        if (isPlatformErrorCode(error, "LIGHT_TASK_GONE")) return { status: "failed", error: i18n.t("platformMessages.videoTaskGone") };
-        throw error;
-    }
-    assertPlatformGenerationIdentity(video, task.id);
-    if (video.delivery === "review") throw Object.assign(new Error("视频保存失败，自动恢复已停止。"), { taskId: task.id, failureStage: "saving", ...platformGenerationTiming(video) });
-    const review = platformTaskReviewRequired(video, task.id);
-    if (review) {
-        if (isClosedPlatformUnrecoverableTask(review, task.id)) {
-            await options?.onTaskId?.(undefined);
-            return { status: "failed", error: review.message };
-        }
-        throw review;
-    }
-    const status = video.status?.toLowerCase();
-    try {
-        await throwIfPlatformSubmissionUnknown(video, task.id, options);
-    } catch (error) {
-        if (isPlatformSubmissionUnknownRefunded(error)) {
-            const closed = Boolean(error && typeof error === "object" && (error as { submissionClosed?: unknown }).submissionClosed === true);
-            return { status: "failed", error: platformSubmissionUnknownRefundMessage(error), ...(closed ? {} : { needsReview: true as const }) };
-        }
-        // A successful read of unknown acceptance is not new generation progress.
-        if (isPlatformErrorCode(error, "LIGHT_SUBMISSION_UNKNOWN")) Object.assign(error as Error, { needsReview: true });
-        throw error;
-    }
-    await options?.onReviewResolved?.();
-    const preview = platformResultPreviews(video, task.id, "video")[0];
-    if (preview && !options?.signal?.aborted) options?.onPreview?.(preview.url, task.id);
-    options?.onProgress?.(platformGenerationProgress(video));
-    const hasResult = video.data?.some((item) => item.url);
-    if (!hasResult && (status === "failed" || status === "cancelled" || status === "error")) return { status: "failed", error: readApiErrorMessage(video.error) || apiText("videoGenerationFailed") };
-    if (hasResult || status === "completed" || status === "succeeded" || status === "success") {
-        return { status: "completed", result: { url: platformVideoPlaybackUrl(task.id), mimeType: "video/mp4", ...(video.error ? { error: readApiErrorMessage(video.error) } : {}) } };
-    }
-    return { status: "pending" };
 }
 
 async function createCustomTemplateVideoTask(
@@ -446,7 +307,7 @@ export async function prepareImmediateGeneratedVideo(
     result: VideoGenerationResult,
     signal?: AbortSignal,
 ): Promise<ImmediateGeneratedVideoPrepared> {
-    if (result.blob || !result.url || !/^https?:\/\//i.test(result.url) || isPlatformVideoContentUrl(result.url)) {
+    if (result.blob || !result.url || !/^https?:\/\//i.test(result.url)) {
         const file = await storeGeneratedVideo(result, signal);
         return { file };
     }
@@ -460,7 +321,7 @@ export async function prepareImmediateGeneratedVideo(
     }
     signal?.addEventListener("abort", onCallerAbort, { once: true });
     const timer = typeof window !== "undefined"
-        ? window.setTimeout(() => probeController.abort(), 4500)
+        ? window.setTimeout(() => probeController.abort(), 1200)
         : undefined;
 
     let metadata: { width?: number; height?: number; durationMs?: number } = {};
@@ -497,12 +358,6 @@ export async function storeGeneratedVideo(
         : signalOrOptions;
     if (result.blob) return { ...await uploadMediaFile(result.blob, "video", uploadOptions), error: result.error };
     if (result.url) {
-        if (isPlatformVideoContentUrl(result.url)) {
-            // Capture the authoritative media facts once at delivery. Playback
-            // may load many times, so it must remain a read-only display path.
-            const metadata = await readMediaMeta(result.url, "video", uploadOptions?.signal);
-            return { url: result.url, storageKey: "", bytes: 0, mimeType: result.mimeType || "video/mp4", ...metadata, error: result.error };
-        }
         try {
             const uploaded = await uploadMediaFile(result.url, "video", uploadOptions);
             return { ...uploaded, url: uploaded.url || result.url, error: result.error };
@@ -550,23 +405,6 @@ function canPlayRemoteVideo(url: string) {
             finish(false);
         }
     });
-}
-
-function isPlatformVideoContentUrl(value: string) {
-    const pathPattern = /^\/api\/v1\/videos\/[^/?#]+\/content$/u;
-    if (pathPattern.test(value)) return true;
-    if (typeof window === "undefined") return false;
-    try {
-        const url = new URL(value);
-        return url.origin === window.location.origin && pathPattern.test(url.pathname) && !url.search && !url.hash;
-    } catch {
-        return false;
-    }
-}
-
-function platformVideoPlaybackUrl(taskId: string) {
-    const path = platformVideoContentUrl(taskId);
-    return typeof window === "undefined" ? path : new URL(path, window.location.origin).toString();
 }
 
 export type VideoAudioRequestFields = {

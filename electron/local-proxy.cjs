@@ -1,6 +1,7 @@
 const http = require("node:http");
 const crypto = require("node:crypto");
 const { Readable } = require("node:stream");
+const { isValidHeaderName, sanitizeHeaderByteString } = require("./chromium-fetch.cjs");
 
 const CORS_HEADERS = {
     "access-control-allow-origin": "*",
@@ -87,14 +88,14 @@ function buildUpstreamHeaders(req, options = {}) {
     const lowerToKey = new Map();
     const setCaseInsensitive = (rawKey, rawVal) => {
         const key = String(rawKey || "").trim();
-        if (!key) return;
+        if (!isValidHeaderName(key)) return;
         const lower = key.toLowerCase();
         const prevKey = lowerToKey.get(lower);
         if (prevKey && prevKey !== key) {
             delete headers[prevKey];
         }
         lowerToKey.set(lower, key);
-        headers[key] = rawVal;
+        headers[key] = sanitizeHeaderByteString(rawVal);
     };
 
     for (const [key, value] of Object.entries(req.headers)) {
@@ -130,10 +131,12 @@ function buildResponseHeaders(upstream) {
     const contentEncoding = String(upstream.headers.get("content-encoding") || "").trim().toLowerCase();
     const skipCompressedContentLength = Boolean(contentEncoding && contentEncoding !== "identity");
     upstream.headers.forEach((value, key) => {
-        const lower = key.toLowerCase();
+        const cleanKey = String(key || "").trim();
+        if (!isValidHeaderName(cleanKey)) return;
+        const lower = cleanKey.toLowerCase();
         if (SKIP_RESPONSE_HEADERS.has(lower) || lower.startsWith("access-control-")) return;
         if (lower === "content-length" && skipCompressedContentLength) return;
-        headers[key] = value;
+        headers[cleanKey] = sanitizeHeaderByteString(value);
     });
     return headers;
 }

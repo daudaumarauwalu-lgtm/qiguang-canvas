@@ -2,6 +2,8 @@ import { nanoid } from "nanoid";
 
 import { getMediaBlob, resolveMediaUrl } from "@/services/file-storage";
 import { canvasCloudMediaContentPathForStorageKey } from "@/services/canvas-cloud-media-identity";
+import { downloadMediaBlobSegmented } from "@/services/segmented-media-download";
+import { withLocalProxy } from "@/stores/use-config-store";
 
 const PASSTHROUGH_BYTES = 15 * 1024 * 1024;
 
@@ -126,9 +128,13 @@ export async function outboundReferenceVideoToFile(
         throwIfAborted(signal);
         if (!url) throw new Error(options?.fallbackErrorMessage || "参考视频读取失败");
         try {
-            const response = await fetch(url, { signal });
-            if (!response.ok) throw new Error(options?.fallbackErrorMessage || "参考视频读取失败");
-            blob = await response.blob();
+            if (/^https?:\/\//i.test(url)) {
+                blob = await downloadMediaBlobSegmented(withLocalProxy(url), { signal });
+            } else {
+                const response = await fetch(url, { signal });
+                if (!response.ok) throw new Error(options?.fallbackErrorMessage || "参考视频读取失败");
+                blob = await response.blob();
+            }
         } catch (error) {
             if (error instanceof DOMException && error.name === "AbortError") throw error;
             throw new Error(options?.fallbackErrorMessage || "参考视频读取失败");

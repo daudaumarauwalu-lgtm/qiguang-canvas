@@ -1,12 +1,23 @@
 const crypto = require("node:crypto");
 const http = require("node:http");
-const path = require("node:path");
+
+const { Server } = require("@modelcontextprotocol/sdk/server/index.js");
+const { SSEServerTransport } = require("@modelcontextprotocol/sdk/server/sse.js");
+const { StreamableHTTPServerTransport } = require("@modelcontextprotocol/sdk/server/streamableHttp.js");
+const {
+    CallToolRequestSchema,
+    ListPromptsRequestSchema,
+    ListResourcesRequestSchema,
+    ListToolsRequestSchema,
+    isInitializeRequest,
+} = require("@modelcontextprotocol/sdk/types.js");
 
 const { readJsonSafe, writeJsonSafe } = require("./config-storage.cjs");
 const { AGENT_INSTRUCTIONS, AGENT_SERVER_INFO, AGENT_TOOLS } = require("./agent-mcp-tools.cjs");
 
 const DEFAULT_AGENT_MCP_PORT = 17371;
-const SUPPORTED_MCP_PROTOCOLS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
+const MAX_BODY_BYTES = 25 * 1024 * 1024;
+const MAX_STREAM_SESSIONS = 200;
 
 function createDefaultAgentMcpSettings() {
     return {
@@ -104,7 +115,7 @@ function extractRequestToken(req, urlObj) {
     return typeof queryToken === "string" ? queryToken.trim() : "";
 }
 
-function readJsonBody(req, maxBytes = 25 * 1024 * 1024) {
+function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
     return new Promise((resolve, reject) => {
         const chunks = [];
         let total = 0;
@@ -131,6 +142,12 @@ function readJsonBody(req, maxBytes = 25 * 1024 * 1024) {
         });
         req.on("error", reject);
     });
+}
+
+function applyCorsHeaders(res, corsHeaders) {
+    for (const [key, value] of Object.entries(corsHeaders)) {
+        res.setHeader(key, value);
+    }
 }
 
 function writeJson(res, status, data, extraHeaders = {}) {
@@ -162,129 +179,100 @@ function formatMcpToolResult(rawResult) {
     };
 }
 
+function ensureStreamableAcceptHeader(req) {
+    if (req.method === "GET") {
+        if (!String(req.headers.accept || "").includes("text/event-stream")) {
+            req.headers.accept = "text/event-stream";
+        }
+        return;
+    }
+    if (req.method === "POST") {
+        const current = String(req.headers.accept || "");
+        if (!current.includes("application/json") || !current.includes("text/event-stream")) {
+            req.headers.accept = "application/json, text/event-stream";
+        }
+    }
+}
+
+function containsInitializeMessage(body) {
+    if (Array.isArray(body)) return body.some((item) => isInitializeRequest(item));
+    return isInitializeRequest(body);
+}
+
 function createAgentMcpServerManager({ agentMcpFile, dispatchTool, stdioScriptPath = "", skillDirPath = "" }) {
     let server = null;
     let listeningPort = 0;
     let lastError = "";
     let settings = readAgentMcpSettings(agentMcpFile);
     let lifecycleLock = Promise.resolve();
-    const sseSessions = new Map(); // sessionId -> { res, keepalive }
-    const streamSessions = new Set();
-    const MAX_STREAM_SESSIONS = 500;
-    const trackStreamSession = (sid) => {
-        if (streamSessions.size >= MAX_STREAM_SESSIONS) {
-            const oldest = streamSessions.values().next().value;
-            if (oldest) streamSessions.delete(oldest);
-        }
-        streamSessions.add(sid);
-    };
 
-    async function handleJsonRpcEnvelope(envelope) {
-        if (!envelope || typeof envelope !== "object" || envelope.jsonrpc !== "2.0" || typeof envelope.method !== "string") {
-            return {
-                status: 400,
-                body: { jsonrpc: "2.0", id: envelope?.id ?? null, error: { code: -32600, message: "Invalid Request" } },
-            };
-        }
+    // Active official MCP SDK session transports
+    const streamSessions = new Map(); // sessionId -> { mcpServer, transport }
+    const sseSessions = new Map(); // sessionId -> { mcpServer, transport, keepalive }
 
-        const hasId = Object.prototype.hasOwnProperty.call(envelope, "id") && envelope.id !== undefined;
-        const id = hasId ? envelope.id : null;
-        const method = envelope.method;
-
-        // Notifications require no response payload
-        if (!hasId) {
-            return { status: 202, body: null };
-        }
-
-        if (method === "initialize") {
-            const requestedProtocol = String(envelope.params?.protocolVersion || "").trim();
-            const protocolVersion = SUPPORTED_MCP_PROTOCOLS.has(requestedProtocol) ? requestedProtocol : "2025-06-18";
-            const sessionId = crypto.randomUUID();
-            trackStreamSession(sessionId);
-            return {
-                status: 200,
-                sessionId,
-                body: {
-                    jsonrpc: "2.0",
-                    id,
-                    result: {
-                        protocolVersion,
-                        capabilities: {
-                            tools: { listChanged: false },
-                        },
-                        serverInfo: AGENT_SERVER_INFO,
-                        instructions: AGENT_INSTRUCTIONS,
-                    },
+    function createConfiguredMcpServer() {
+        const mcpServer = new Server(
+            AGENT_SERVER_INFO,
+            {
+                capabilities: {
+                    tools: { listChanged: false },
+                    resources: {},
+                    prompts: {},
                 },
-            };
-        }
+                instructions: AGENT_INSTRUCTIONS,
+            },
+        );
 
-        if (method === "ping") {
-            return { status: 200, body: { jsonrpc: "2.0", id, result: {} } };
-        }
+        mcpServer.setRequestHandler(ListToolsRequestSchema, async () => ({
+            tools: AGENT_TOOLS,
+        }));
 
-        if (method === "tools/list") {
-            return {
-                status: 200,
-                body: {
-                    jsonrpc: "2.0",
-                    id,
-                    result: { tools: AGENT_TOOLS },
-                },
-            };
-        }
+        mcpServer.setRequestHandler(ListResourcesRequestSchema, async () => ({
+            resources: [],
+        }));
 
-        if (method === "resources/list") {
-            return { status: 200, body: { jsonrpc: "2.0", id, result: { resources: [] } } };
-        }
+        mcpServer.setRequestHandler(ListPromptsRequestSchema, async () => ({
+            prompts: [],
+        }));
 
-        if (method === "prompts/list") {
-            return { status: 200, body: { jsonrpc: "2.0", id, result: { prompts: [] } } };
-        }
+        mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
+            const params = request.params || {};
+            const toolName = typeof params.name === "string" ? params.name.trim() : "";
+            const toolArgs = params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments)
+                ? params.arguments
+                : {};
+            const toolDef = AGENT_TOOLS.find((item) => item.name === toolName);
+            if (!toolDef) {
+                const err = new Error(`Unknown tool: ${toolName}`);
+                err.code = -32602;
+                throw err;
+            }
+            try {
+                const rawResult = await dispatchTool(toolName, toolArgs, { settings });
+                return formatMcpToolResult(rawResult);
+            } catch (error) {
+                const msg = error instanceof Error ? error.message : String(error || "工具执行失败");
+                return {
+                    isError: true,
+                    content: [{ type: "text", text: JSON.stringify({ error: msg }, null, 2) }],
+                    structuredContent: { error: msg },
+                };
+            }
+        });
 
-        if (method !== "tools/call") {
-            return {
-                status: 200,
-                body: { jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } },
-            };
-        }
+        return mcpServer;
+    }
 
-        const params = envelope.params && typeof envelope.params === "object" ? envelope.params : {};
-        const toolName = typeof params.name === "string" ? params.name.trim() : "";
-        const toolArgs = params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? params.arguments : {};
-        const toolDef = AGENT_TOOLS.find((item) => item.name === toolName);
-        if (!toolDef) {
-            return {
-                status: 200,
-                body: { jsonrpc: "2.0", id, error: { code: -32602, message: `Unknown tool: ${toolName}` } },
-            };
+    function registerStreamSession(sessionId, entry) {
+        if (streamSessions.size >= MAX_STREAM_SESSIONS && !streamSessions.has(sessionId)) {
+            const oldestKey = streamSessions.keys().next().value;
+                if (oldestKey) {
+                    const oldest = streamSessions.get(oldestKey);
+                    streamSessions.delete(oldestKey);
+                    void oldest?.mcpServer.close().catch(() => {});
+                }
         }
-
-        try {
-            const rawResult = await dispatchTool(toolName, toolArgs, { settings });
-            return {
-                status: 200,
-                body: {
-                    jsonrpc: "2.0",
-                    id,
-                    result: formatMcpToolResult(rawResult),
-                },
-            };
-        } catch (error) {
-            const msg = error instanceof Error ? error.message : String(error || "工具执行失败");
-            return {
-                status: 200,
-                body: {
-                    jsonrpc: "2.0",
-                    id,
-                    result: {
-                        isError: true,
-                        content: [{ type: "text", text: JSON.stringify({ error: msg }, null, 2) }],
-                        structuredContent: { error: msg },
-                    },
-                },
-            };
-        }
+        streamSessions.set(sessionId, entry);
     }
 
     function buildHelpPayload() {
@@ -303,6 +291,99 @@ function createAgentMcpServerManager({ agentMcpFile, dispatchTool, stdioScriptPa
             instructions: AGENT_INSTRUCTIONS,
             tools: AGENT_TOOLS.map((t) => ({ name: t.name, title: t.title, description: t.description })),
         };
+    }
+
+    async function handleStreamableMcpRequest(req, res, corsHeaders) {
+        applyCorsHeaders(res, corsHeaders);
+        ensureStreamableAcceptHeader(req);
+        const sessionId = String(req.headers["mcp-session-id"] || "").trim();
+
+        if (req.method === "GET") {
+            if (sessionId && streamSessions.has(sessionId)) {
+                await streamSessions.get(sessionId).transport.handleRequest(req, res);
+                return;
+            }
+            // Lightweight standalone SSE keep-alive stream for clients probing GET /mcp before session init
+            res.writeHead(200, {
+                "content-type": "text/event-stream; charset=utf-8",
+                "cache-control": "no-cache",
+                connection: "keep-alive",
+                ...corsHeaders,
+            });
+            res.write(": connected\n\n");
+            const keepalive = setInterval(() => {
+                if (!res.writableEnded) res.write(": ping\n\n");
+            }, 25000);
+            req.on("close", () => clearInterval(keepalive));
+            return;
+        }
+
+        if (req.method === "DELETE") {
+            if (sessionId && streamSessions.has(sessionId)) {
+                const entry = streamSessions.get(sessionId);
+                streamSessions.delete(sessionId);
+                await entry.transport.handleRequest(req, res);
+                await entry.mcpServer.close().catch(() => {});
+                return;
+            }
+            res.writeHead(204, corsHeaders);
+            res.end();
+            return;
+        }
+
+        if (req.method !== "POST") {
+            writeJson(res, 405, { jsonrpc: "2.0", id: null, error: { code: -32000, message: "Method not allowed" } }, corsHeaders);
+            return;
+        }
+
+        let body;
+        try {
+            body = await readJsonBody(req);
+        } catch (err) {
+            writeJson(res, err.statusCode || 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: err.message } }, corsHeaders);
+            return;
+        }
+
+        if (sessionId && streamSessions.has(sessionId)) {
+            await streamSessions.get(sessionId).transport.handleRequest(req, res, body);
+            return;
+        }
+
+        if (!sessionId && containsInitializeMessage(body)) {
+            const mcpServer = createConfiguredMcpServer();
+            let transport;
+            transport = new StreamableHTTPServerTransport({
+                sessionIdGenerator: () => crypto.randomUUID(),
+                enableJsonResponse: true,
+                maxRequestBodySize: MAX_BODY_BYTES,
+                onsessioninitialized: (sid) => {
+                    registerStreamSession(sid, { mcpServer, transport });
+                },
+                onsessionclosed: (sid) => {
+                    streamSessions.delete(sid);
+                },
+            });
+            transport.onclose = () => {
+                if (transport.sessionId) streamSessions.delete(transport.sessionId);
+            };
+            await mcpServer.connect(transport);
+            await transport.handleRequest(req, res, body);
+            return;
+        }
+
+        // Stateless one-shot fallback (e.g. direct JSON-RPC ping/tools/call without prior initialize session)
+        const oneShotServer = createConfiguredMcpServer();
+        const oneShotTransport = new StreamableHTTPServerTransport({
+            sessionIdGenerator: undefined,
+            enableJsonResponse: true,
+            maxRequestBodySize: MAX_BODY_BYTES,
+        });
+        await oneShotServer.connect(oneShotTransport);
+        try {
+            await oneShotTransport.handleRequest(req, res, body);
+        } finally {
+            await oneShotServer.close().catch(() => {});
+        }
     }
 
     function handleHttpRequest(req, res) {
@@ -396,89 +477,34 @@ function createAgentMcpServerManager({ agentMcpFile, dispatchTool, stdioScriptPa
         }
 
         if (pathname === "/mcp") {
-            if (req.method === "GET") {
-                res.writeHead(200, {
-                    "content-type": "text/event-stream; charset=utf-8",
-                    "cache-control": "no-cache",
-                    connection: "keep-alive",
-                    ...corsHeaders,
-                });
-                res.write(": connected\n\n");
-                const keepalive = setInterval(() => {
-                    if (!res.writableEnded) res.write(": ping\n\n");
-                }, 25000);
-                req.on("close", () => clearInterval(keepalive));
-                return;
-            }
-            if (req.method === "DELETE") {
-                const sid = String(req.headers["mcp-session-id"] || "").trim();
-                if (sid) streamSessions.delete(sid);
-                res.writeHead(204, corsHeaders);
-                res.end();
-                return;
-            }
-            if (req.method === "POST") {
-                void (async () => {
-                    let body;
-                    try {
-                        body = await readJsonBody(req);
-                    } catch (err) {
-                        writeJson(res, err.statusCode || 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: err.message } }, corsHeaders);
-                        return;
-                    }
-                    if (Array.isArray(body)) {
-                        const replies = [];
-                        let sessionId = "";
-                        for (const item of body) {
-                            const reply = await handleJsonRpcEnvelope(item);
-                            if (reply.sessionId) sessionId = reply.sessionId;
-                            if (reply.body !== null) replies.push(reply.body);
-                        }
-                        if (!replies.length) {
-                            res.writeHead(202, corsHeaders);
-                            res.end();
-                            return;
-                        }
-                        writeJson(res, 200, replies, {
-                            ...corsHeaders,
-                            ...(sessionId ? { "mcp-session-id": sessionId } : {}),
-                        });
-                        return;
-                    }
-                    const reply = await handleJsonRpcEnvelope(body);
-                    if (reply.body === null) {
-                        res.writeHead(reply.status || 202, corsHeaders);
-                        res.end();
-                        return;
-                    }
-                    writeJson(res, reply.status || 200, reply.body, {
-                        ...corsHeaders,
-                        ...(reply.sessionId ? { "mcp-session-id": reply.sessionId } : {}),
-                    });
-                })();
-                return;
-            }
+            void handleStreamableMcpRequest(req, res, corsHeaders).catch((err) => {
+                if (!res.writableEnded) {
+                    writeJson(res, 500, { jsonrpc: "2.0", id: null, error: { code: -32603, message: err instanceof Error ? err.message : String(err) } }, corsHeaders);
+                }
+            });
+            return;
         }
 
         if (pathname === "/sse" && req.method === "GET") {
-            const sessionId = crypto.randomUUID();
-            res.writeHead(200, {
-                "content-type": "text/event-stream; charset=utf-8",
-                "cache-control": "no-cache",
-                connection: "keep-alive",
-                ...corsHeaders,
-            });
-            const tokenParam = settings.requireToken && urlObj.searchParams.get("token")
-                ? `&token=${encodeURIComponent(urlObj.searchParams.get("token"))}`
-                : "";
-            res.write(`event: endpoint\ndata: /messages?sessionId=${encodeURIComponent(sessionId)}${tokenParam}\n\n`);
-            const keepalive = setInterval(() => {
-                if (!res.writableEnded) res.write(": ping\n\n");
-            }, 25000);
-            sseSessions.set(sessionId, { res, keepalive });
-            req.on("close", () => {
-                clearInterval(keepalive);
-                sseSessions.delete(sessionId);
+            void (async () => {
+                applyCorsHeaders(res, corsHeaders);
+                const queryToken = settings.requireToken && urlObj.searchParams.get("token")
+                    ? `?token=${encodeURIComponent(urlObj.searchParams.get("token"))}`
+                    : "";
+                const mcpServer = createConfiguredMcpServer();
+                const transport = new SSEServerTransport(`/messages${queryToken}`, res);
+                const keepalive = setInterval(() => {
+                    if (!res.writableEnded) res.write(": ping\n\n");
+                }, 25000);
+                const sid = transport.sessionId;
+                sseSessions.set(sid, { mcpServer, transport, keepalive });
+                transport.onclose = () => {
+                    clearInterval(keepalive);
+                    sseSessions.delete(sid);
+                };
+                await mcpServer.connect(transport);
+            })().catch(() => {
+                if (!res.writableEnded) res.end();
             });
             return;
         }
@@ -491,6 +517,7 @@ function createAgentMcpServerManager({ agentMcpFile, dispatchTool, stdioScriptPa
                 return;
             }
             void (async () => {
+                applyCorsHeaders(res, corsHeaders);
                 let body;
                 try {
                     body = await readJsonBody(req);
@@ -498,16 +525,12 @@ function createAgentMcpServerManager({ agentMcpFile, dispatchTool, stdioScriptPa
                     writeJson(res, err.statusCode || 400, { ok: false, error: err.message }, corsHeaders);
                     return;
                 }
-                res.writeHead(202, corsHeaders);
-                res.end();
-                const items = Array.isArray(body) ? body : [body];
-                for (const item of items) {
-                    const reply = await handleJsonRpcEnvelope(item);
-                    if (reply.body !== null && !sse.res.writableEnded) {
-                        sse.res.write(`event: message\ndata: ${JSON.stringify(reply.body)}\n\n`);
-                    }
+                await sse.transport.handlePostMessage(req, res, body);
+            })().catch((err) => {
+                if (!res.writableEnded) {
+                    writeJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) }, corsHeaders);
                 }
-            })();
+            });
             return;
         }
 
@@ -567,14 +590,17 @@ function createAgentMcpServerManager({ agentMcpFile, dispatchTool, stdioScriptPa
     }
 
     async function stop() {
-        for (const { res, keepalive } of sseSessions.values()) {
+        for (const { mcpServer, keepalive } of sseSessions.values()) {
             clearInterval(keepalive);
-            try {
-                res.end();
-            } catch {}
+            await mcpServer.close().catch(() => {});
         }
         sseSessions.clear();
+
+        for (const { mcpServer } of streamSessions.values()) {
+            await mcpServer.close().catch(() => {});
+        }
         streamSessions.clear();
+
         if (server) {
             const closing = server;
             server = null;

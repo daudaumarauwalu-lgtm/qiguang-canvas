@@ -10,8 +10,6 @@ import { ModelPicker } from "@/components/model-picker";
 import { defaultConfig, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
-import { usePlatformModelDirectory } from "@/hooks/use-platform-model-directory";
-import { matchRemoteModel, resolveActiveRemoteModel } from "@/services/platform-model-directory";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useCanvasPreferencesStore } from "@/stores/canvas/use-canvas-preferences-store";
 import {
@@ -41,23 +39,15 @@ import { useCanvasCompactLayout } from "./use-canvas-compact-layout";
 import { GenerationCreditQuoteButton } from "./generation-credit-quote-button";
 import { buildNodeGenerationContext } from "./canvas-node-generation";
 import { useGenerationCreditQuote, type GenerationCreditQuoteState } from "@/hooks/use-generation-credit-quote";
-import { useReferenceVideoQuoteInput } from "@/hooks/use-reference-video-quote-input";
 import { canvasNodePromptEditPatch, canvasNodePromptProjection } from "./canvas-node-prompt-projection";
 import { useCanvasLayout } from "./canvas-layout-context";
-import { describeVideoParameterChanges, imageAdjustmentParameterPatch, imageParameterPatch, normalizeImageParametersForSelection, selectAudioModelParameters, selectImageModelParameters, selectVideoModelParameters } from "@/lib/platform-model-parameters";
+import { imageAdjustmentParameterPatch, imageParameterPatch, normalizeImageParametersForSelection, selectImageModelParameters, type PlatformModelParameters } from "@/lib/platform-model-parameters";
 import { resolveLocalImageModelParameters } from "@/lib/midjourney-local";
 import { resolveCanvasGenerationDefaults } from "@/lib/canvas/canvas-generation-defaults";
 import { buildCanvasNodeOutboundPrompt, getCanvasPromptMetrics } from "@/lib/canvas/canvas-prompt-metrics";
 import {
-    buildCompatibleMaterialModelPatch,
-    videoVariantMaterialModel,
     videoCardAcceptsMaterials,
-    formatMaterialSelectionRejection,
-    evaluateModelMaterialCompatibility,
-    evaluateSelectedMaterialCompatibility,
-    formatMaterialIncompatibilityTooltip,
     type CanvasMaterialCounts,
-    type CanvasMaterialMode,
 } from "@/lib/canvas/canvas-model-material-compatibility";
 
 import { checkVideoMaterialSpecs, type VideoMaterialMetadata } from "@/lib/canvas/canvas-video-material-specs";
@@ -111,7 +101,6 @@ export const CanvasNodePromptPanel = memo(function CanvasNodePromptPanel({ media
         }
     }, [suspended, touch]);
     const globalConfig = useEffectiveConfig();
-    const platformDirectory = usePlatformModelDirectory(globalConfig.channelMode === "remote");
     const smartReferences = useCanvasPreferencesStore((state) => state.smartPromptReferences);
     const setSmartReferences = useCanvasPreferencesStore((state) => state.setSmartPromptReferences);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -148,20 +137,13 @@ export const CanvasNodePromptPanel = memo(function CanvasNodePromptPanel({ media
         () => buildCanvasMentionCandidates(availableReferences, getCanvasReferences?.() || [], node.id),
         [availableReferences, getCanvasReferences, node.id],
     );
-    const activePlatformModel = useMemo(
-        () => {
-            if (config.channelMode !== "remote") return undefined;
-            return matchRemoteModel(platformDirectory.models, config.model, mode) || undefined;
-        },
-        [config.channelMode, config.model, mode, platformDirectory.models, platformDirectory.status],
-    );
     const localImageModelParameters = useMemo(
-        () => mode === "image" && config.channelMode !== "remote"
+        () => mode === "image"
             ? resolveLocalImageModelParameters(config, config.model)
             : undefined,
         [config, mode],
     );
-    const effectiveImageModelParameters = activePlatformModel ?? localImageModelParameters;
+    const effectiveImageModelParameters = localImageModelParameters;
     const repairLocalImage = Boolean(localImageModelParameters);
     const effectiveImageConfig = useMemo(
         () => repairLocalImage ? { ...config, ...imageParameterPatch(effectiveImageModelParameters, config, true) } : config,
@@ -194,16 +176,6 @@ export const CanvasNodePromptPanel = memo(function CanvasNodePromptPanel({ media
         video: quoteContext.referenceVideos.length,
         audio: effectiveAudioReferenceCount,
     }), [effectiveAudioReferenceCount, quoteContext.referenceImages.length, quoteContext.referenceVideos.length]);
-    const materialMode = mode === "image" || mode === "video" || mode === "audio" ? mode : null;
-    const materialModelDisabledReason = useCallback((model: import("@/services/api/platform").PlatformModel) => {
-        if (!materialMode || !materialCounts.image && !materialCounts.video && !materialCounts.audio) return undefined;
-        const compatibility = evaluateModelMaterialCompatibility(model, materialMode, materialCounts);
-        return compatibility.compatible ? undefined : formatMaterialIncompatibilityTooltip(compatibility);
-    }, [materialCounts, materialMode]);
-    const selectedAudioParameters = useMemo(
-        () => mode === "audio" && config.channelMode === "remote" ? selectAudioModelParameters(activePlatformModel, config) : null,
-        [activePlatformModel, config.audioCardId, config.audioLanguageHint, config.audioLane, config.audioVoiceAction, config.audioVoiceLibraryEntryId, config.audioVoiceSourceMode, config.audioVoiceSourceType, mode],
-    );
     const imageAdjustments = useMemo(
         () => mode === "image" ? imageAdjustmentParameterPatch(effectiveImageModelParameters, effectiveImageConfig) : {},
         [effectiveImageModelParameters, effectiveImageConfig.imageAspectRatio, effectiveImageConfig.imageVariantId, effectiveImageConfig.midjourneyChaos, effectiveImageConfig.midjourneyImageWeight, effectiveImageConfig.midjourneyStylize, effectiveImageConfig.midjourneyWeird, effectiveImageConfig.size, mode],
@@ -225,33 +197,16 @@ export const CanvasNodePromptPanel = memo(function CanvasNodePromptPanel({ media
         referenceImageCount: quoteContext.referenceImages.length,
         resolutionLabel: selectedImageParameters?.resolutionLabel,
     }), [config.midjourneyPersonalization, imageAdjustments.midjourneyChaos, imageAdjustments.midjourneyImageWeight, imageAdjustments.midjourneyStylize, imageAdjustments.midjourneyWeird, quoteContext.invalidReferences?.length, quoteContext.referenceImages.length, outboundPrompt, selectedImageParameters?.promptTextPolicy, selectedImageParameters?.ratio, selectedImageParameters?.resolutionLabel]);
-    const videoMetadata = useReferenceVideoQuoteInput(quoteContext.referenceVideos, mode === "video" && config.channelMode === "remote" && !isTaskRecovery);
-    const selectedVideoParameters = useMemo(() => {
-        if (mode !== "video" || config.channelMode !== "remote") return null;
-        const platformModel = matchRemoteModel(platformDirectory.models, config.model, "video") || undefined;
-        return selectVideoModelParameters(platformModel, config, { hasVideoInput: quoteContext.referenceVideos.length > 0 });
-    }, [config, mode, platformDirectory.models, quoteContext.referenceVideos.length]);
-    const videoEditDurationLimit = selectedVideoParameters?.mode === "videoEdit" ? selectedVideoParameters.modePolicy?.videoDurationLimit : undefined;
-    const durationHydrationPayload = useMemo(() => {
-        const durations = videoMetadata.resolvedDurationMilliseconds;
-        if (!durations || durations.length !== quoteContext.referenceVideos.length) return "";
-        const missing = quoteContext.referenceVideos.flatMap((video, index) => {
-            const known = Number(video.durationMs);
-            const durationMs = Number(durations[index]);
-            return (!Number.isFinite(known) || known <= 0) && Number.isFinite(durationMs) && durationMs > 0
-                ? [{ nodeId: video.id, durationMs }]
-                : [];
-        });
-        return missing.length ? JSON.stringify(missing) : "";
-    }, [quoteContext.referenceVideos, videoMetadata.resolvedDurationMilliseconds]);
-    useEffect(() => {
-        if (!durationHydrationPayload || videoEditDurationLimit?.enabled !== true || !onReferenceVideoDurationsResolved) return;
-        onReferenceVideoDurationsResolved(node.id, JSON.parse(durationHydrationPayload));
-    }, [durationHydrationPayload, node.id, onReferenceVideoDurationsResolved, videoEditDurationLimit?.enabled]);
-    const { quote: requestedQuote, retry } = useGenerationCreditQuote({ config, mode, promptLength: Array.from(prompt).length, referenceImageCount: quoteContext.referenceImages.length, referenceAudioCount: effectiveAudioReferenceCount, ...videoMetadata.input, enabled: !operationError && !isTaskRecovery && !activePlatformModel?.locked && !videoMetadata.loading && !videoMetadata.error && !audioSampleConflict });
-    const quote: GenerationCreditQuoteState = operationError ? { status: "unavailable", message: operationError } : videoMetadata.loading ? { status: "loading" } : videoMetadata.error ? { status: "unavailable", message: videoMetadata.error } : requestedQuote;
-    const retryQuote = videoMetadata.error ? videoMetadata.retry : retry;
-    const canGenerate = !audioSampleConflict && (isTaskRecovery || !activePlatformModel?.locked && ( config.channelMode !== "remote" || mode === "text" || quote.status === "available"));
+    const { quote: requestedQuote, retry: retryQuote } = useGenerationCreditQuote({
+        config,
+        mode,
+        promptLength: Array.from(prompt).length,
+        referenceImageCount: quoteContext.referenceImages.length,
+        referenceAudioCount: effectiveAudioReferenceCount,
+        enabled: !operationError && !isTaskRecovery && !audioSampleConflict,
+    });
+    const quote: GenerationCreditQuoteState = operationError ? { status: "unavailable", message: operationError } : requestedQuote;
+    const canGenerate = !audioSampleConflict;
     const [panelLayout, setPanelLayout] = useState({ width: 0, canCollapse: false });
     const revealCaret = useCallback((revealPanel = false) => {
         const editor = scrollRef.current?.querySelector('[contenteditable="true"]');
@@ -317,33 +272,18 @@ export const CanvasNodePromptPanel = memo(function CanvasNodePromptPanel({ media
     const applyUserModel = useCallback(
         (model: string) => {
             const preferences = useCanvasGenerationPreferencesStore.getState().preferences;
-            const platformModel = config.channelMode === "remote" && (mode === "image" || mode === "video" || mode === "audio") ? matchRemoteModel(platformDirectory.models, model, mode) || undefined : undefined;
-            const localSwitchParameters = config.channelMode !== "remote" && mode === "image" ? resolveLocalImageModelParameters(config, model) : undefined;
-            if (platformModel && materialMode) {
-                const compatibility = evaluateModelMaterialCompatibility(platformModel, materialMode, materialCounts);
-                if (!compatibility.compatible) {
-                    void message.info(formatMaterialIncompatibilityTooltip(compatibility));
-                    return;
-                }
-            }
-            const basePatch = canvasGenerationModelSwitchPatch(preferences, canvasGenerationPreferenceChannel(config), mode, model, platformModel ?? localSwitchParameters);
+            const localSwitchParameters = mode === "image" ? resolveLocalImageModelParameters(config, model) : undefined;
+            const basePatch = canvasGenerationModelSwitchPatch(preferences, canvasGenerationPreferenceChannel(config), mode, model, localSwitchParameters);
             if (!basePatch) return;
-            const materialPatch = platformModel && materialMode
-                ? buildCompatibleMaterialModelPatch(platformModel, materialMode, materialCounts, configWithNodePatch(config, basePatch))
-                : null;
-            if (platformModel && materialMode && !materialPatch) return;
-            const patch = { ...basePatch, ...(materialPatch || {}), ...(mode === "audio" ? { audioCloneSampleAssetId: "", audioCloneConsentConfirmed: "false" } : {}) };
-            // A model switch replaces all compatible parameters in one node edit,
-            // so a prior model cannot leak back through global fallbacks.
+            const patch = { ...basePatch, ...(mode === "audio" ? { audioCloneSampleAssetId: "", audioCloneConsentConfirmed: "false" } : {}) };
             applyDiscreteEdit(() => onConfigChange(node.id, patch));
             rememberExplicitSettings(patch);
         },
-        [applyDiscreteEdit, config, materialCounts, materialMode, message, mode, node.id, onConfigChange, platformDirectory.models, rememberExplicitSettings],
+        [applyDiscreteEdit, config, mode, node.id, onConfigChange, rememberExplicitSettings],
     );
     const applyUserImageVariant = useCallback(
         (imageVariantId: string) => {
-            const platformModel = config.channelMode === "remote" ? matchRemoteModel(platformDirectory.models, config.model, "image") || undefined : undefined;
-            const parameterModel = platformModel ?? (config.channelMode !== "remote" ? resolveLocalImageModelParameters(config, config.model) : undefined);
+            const parameterModel = resolveLocalImageModelParameters(config, config.model);
             rememberExplicitSettings({ imageVariantId: config.imageVariantId });
             const remembered = canvasGenerationImageSelectionPatch(useCanvasGenerationPreferencesStore.getState().preferences, canvasGenerationPreferenceChannel(config), config.model, imageVariantId, undefined, parameterModel);
             const corrected = remembered ? { ...remembered, count: String(remembered.count || 1) } : normalizeImageParametersForSelection(parameterModel, { ...config, imageVariantId });
@@ -351,27 +291,9 @@ export const CanvasNodePromptPanel = memo(function CanvasNodePromptPanel({ media
                 void message.info("当前版本暂不可用，请选择其他版本");
                 return;
             }
-            if (platformModel && materialMode === "image") {
-                const operation = selectImageModelParameters(platformModel, { ...config, ...corrected }).imageOperation;
-                if (operation) {
-                    const { nodes, connectedNodes } = settingsInputsRef.current;
-                    const input = buildNodeGenerationContext(node.id, nodes, connectedNodes.map((source, index) => ({ id: `operation:${index}`, fromNodeId: source.id, toNodeId: node.id })), "");
-                    const error = imageOperationInputError(operation, input.referenceImages.length, input.referenceVideos.length, input.referenceAudios.length, true);
-                    if (error) { void message.info(`${error}，请先移除多余素材再切换`); return; }
-                }
-                const compatibility = evaluateSelectedMaterialCompatibility(platformModel, "image", materialCounts, { ...config, ...corrected });
-                if (!operation && !compatibility.compatible) {
-                    void message.info(formatMaterialIncompatibilityTooltip(compatibility));
-                    return;
-                }
-            }
             applyUserSettings({ ...corrected, count: Number(corrected.count) });
-            const correctedFields = ["size", "imageAspectRatio", "count", "quality"] as const;
-            if (config.channelMode === "remote" && correctedFields.some((key) => String(config[key]) !== String(corrected[key]))) {
-                void message.info("已按当前版本调整生成参数，请确认积分价格");
-            }
         },
-        [applyUserSettings, config, materialCounts, materialMode, message, node.id, platformDirectory.models, rememberExplicitSettings],
+        [applyUserSettings, config, message, rememberExplicitSettings],
     );
     const applyUserImageOutputFormat = useCallback((format: string) => {
         rememberExplicitSettings({ imageOutputFormat: config.imageOutputFormat || 'png' });
@@ -380,19 +302,9 @@ export const CanvasNodePromptPanel = memo(function CanvasNodePromptPanel({ media
     }, [config, effectiveImageModelParameters, rememberExplicitSettings, applyUserSettings]);
     const applyUserVideoVariant = useCallback(
         (videoVariantId: string) => {
-            // An imported node may never have written browser preferences yet.
-            // Remember the departing version before replacing its active values.
             rememberExplicitSettings({ videoVariantId: config.videoVariantId });
             const preferences = useCanvasGenerationPreferencesStore.getState().preferences;
             const channel = canvasGenerationPreferenceChannel(config);
-            const platformModel = config.channelMode === "remote" ? matchRemoteModel(platformDirectory.models, config.model, "video") || undefined : undefined;
-            if (platformModel) {
-                const compatibility = evaluateModelMaterialCompatibility(videoVariantMaterialModel(platformModel, videoVariantId), "video", materialCounts);
-                if (!compatibility.compatible) {
-                    void message.info({ key: "canvas-video-version-switch", content: formatMaterialSelectionRejection(compatibility, materialCounts) });
-                    return;
-                }
-            }
             const { nodes, quoteContext } = settingsInputsRef.current;
             const nodesById = new Map(nodes.map((item) => [item.id, item]));
             const materials: VideoMaterialMetadata[] = ([
@@ -404,7 +316,7 @@ export const CanvasNodePromptPanel = memo(function CanvasNodePromptPanel({ media
                     durationSeconds: metadata?.durationMs ? metadata.durationMs / 1000 : undefined };
             }));
             let specificationFailure: string | undefined;
-            const patch = canvasGenerationVideoVariantSwitchPatch(preferences, channel, config.model, videoVariantId, platformModel, {
+            const patch = canvasGenerationVideoVariantSwitchPatch(preferences, channel, config.model, videoVariantId, undefined, {
                 hasVideoInput: materialCounts.video > 0,
                 acceptsCard: (card) => {
                     if (!videoCardAcceptsMaterials(card, materialCounts)) return false;
@@ -417,38 +329,19 @@ export const CanvasNodePromptPanel = memo(function CanvasNodePromptPanel({ media
                 void message.info({ key: "canvas-video-version-switch", content: specificationFailure || "当前版本暂无适用于这些素材的可用参数，请选择其他版本" });
                 return;
             }
-            const nextConfig = configWithNodePatch(config, patch);
-            const changes = describeVideoParameterChanges(config, nextConfig, platformModel);
-            const cardId = selectVideoModelParameters(platformModel, nextConfig, { hasVideoInput: materialCounts.video > 0 }).cardId;
-            const card = platformModel?.videoModelPublicConfig?.cards?.find((item) => item.id === cardId);
-            const pendingInspection = card && checkVideoMaterialSpecs(card, materials).inspectionRequired;
             applyUserSettings(patch);
-            const label = platformModel?.videoModelPublicConfig?.variantOptions?.find((item) => item.id === videoVariantId)?.label;
-            if (changes.length || pendingInspection) void message.info({ key: "canvas-video-version-switch", content: `已切换${label ? `到${label}` : "版本"}${changes.length ? `：${changes.join("；")}` : ""}${pendingInspection ? "。部分素材规格将在生成前完成检查" : ""}`, duration: 6 });
         },
-        [applyUserSettings, config, materialCounts, message, platformDirectory.models, rememberExplicitSettings],
+        [applyUserSettings, config, materialCounts, message, rememberExplicitSettings],
     );
     const applyUserAudioSettings = useCallback((patch: NodeConfigPatch, remember: boolean) => {
-        // Source changes also change connections. The page validates the complete
-        // next document, rather than mixing new settings with old material counts.
         if (isAudioSourceSelection(patch)) {
             if (remember) applyUserSettings(patch);
             else applyNodeSettings(patch);
             return;
         }
-        const platformModel = config.channelMode === "remote"
-            ? matchRemoteModel(platformDirectory.models, config.model, "audio") || undefined
-            : undefined;
-        if (platformModel && materialMode === "audio") {
-            const compatibility = evaluateSelectedMaterialCompatibility(platformModel, "audio", materialCounts, { ...config, ...patch });
-            if (!compatibility.compatible) {
-                void message.info(formatMaterialIncompatibilityTooltip(compatibility));
-                return;
-            }
-        }
         if (remember) applyUserSettings(patch);
         else applyNodeSettings(patch);
-    }, [applyNodeSettings, applyUserSettings, config, materialCounts, materialMode, message, platformDirectory.models]);
+    }, [applyNodeSettings, applyUserSettings]);
 
     // The document editor can replace a node without changing its id (undo,
     // restore, and Agent updates), so the compatible projection is a dependency.
@@ -608,7 +501,7 @@ export const CanvasNodePromptPanel = memo(function CanvasNodePromptPanel({ media
                     onHistoryStep={onHistoryStep ? (direction) => onHistoryStep(direction, node.id) : undefined}
                     className={touch ? "thin-scrollbar h-[var(--canvas-touch-editor-height)] shrink-0 w-full cursor-text overflow-y-auto rounded-xl px-3 py-2 text-base leading-6 outline-none" : "thin-scrollbar min-h-[80px] flex-1 w-full cursor-text overflow-y-auto resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"}
                     style={{ background: "transparent", color: theme.node.text, fontSize: "var(--canvas-prompt-font-size, 16px)", lineHeight: 1.5 }}
-                    placeholder={selectedAudioParameters?.voiceAction === "voice_design" ? "描述想要设计的音色，例如：沉稳、温暖、适合纪录片旁白的男声" : t(`canvas.promptPanel.${mode === "text" && hasTextContent ? "editText" : mode}`)}
+                    placeholder={t(`canvas.promptPanel.${mode === "text" && hasTextContent ? "editText" : mode}`)}
                 />}
                 {operationError && <div role="alert" data-canvas-image-operation-error className="py-2 text-sm">{operationError}（当前 {quoteContext.referenceImages.length} 张图片）</div>}
                 {advancedOpen && !imageOperation ? (
@@ -644,9 +537,7 @@ export const CanvasNodePromptPanel = memo(function CanvasNodePromptPanel({ media
                         onUserImageVariantChange={applyUserImageVariant} onUserImageOutputFormatChange={applyUserImageOutputFormat} onImageSettingsOpenChange={onImageSettingsOpenChange}
                         onUserVideoVariantChange={applyUserVideoVariant}
                         hasVideoInput={quoteContext.referenceVideos.length > 0}
-                        connectedAudioName={quoteContext.referenceAudios[0]?.name}
-                        platformModel={activePlatformModel}
-                        materialModelDisabledReason={materialModelDisabledReason} />
+                        connectedAudioName={quoteContext.referenceAudios[0]?.name} />
                 </div>
                 {!isTaskRecovery && !imageOperation ? (
                     <span
@@ -670,7 +561,7 @@ export const CanvasNodePromptPanel = memo(function CanvasNodePromptPanel({ media
                         aria-label="高级设置"
                     />
                 </Tooltip>}
-                <GenerationCreditQuoteButton quote={quote} mode={mode} isRunning={isRunning} disabled={!isTaskRecovery && ((!imageOperation && !prompt.trim()) || !canGenerate)} disabledReason={!isTaskRecovery && activePlatformModel?.locked ? "即将上架" : operationError ? operationError : !isTaskRecovery && !imageOperation && !prompt.trim() ? "请先输入提示词后再生成" : audioSampleConflict ? "音频库样本和连线音频不能同时使用" : undefined} isTaskRecovery={isTaskRecovery} onRetry={retryQuote} onGenerate={submit} className={touch ? "!h-9 !min-w-16 !px-2" : compactLayout ? "!h-11" : undefined} />
+                <GenerationCreditQuoteButton quote={quote} mode={mode} isRunning={isRunning} disabled={!isTaskRecovery && ((!imageOperation && !prompt.trim()) || !canGenerate)} disabledReason={operationError ? operationError : !isTaskRecovery && !imageOperation && !prompt.trim() ? "请先输入提示词后再生成" : audioSampleConflict ? "音频库样本和连线音频不能同时使用" : undefined} isTaskRecovery={isTaskRecovery} onRetry={retryQuote} onGenerate={submit} className={touch ? "!h-9 !min-w-16 !px-2" : compactLayout ? "!h-11" : undefined} />
             </div>
             </div>
         </CanvasPromptPanelFrame>
@@ -691,7 +582,7 @@ const CanvasNodeSettings = memo(function CanvasNodeSettings({
     mode, config, nodeId, textCount, isRunning, compactLayout,
     onConfigChange, onNodeConfigChange, onUserConfigChange, onUserModelChange, onUserAudioConfigChange, onUserImageVariantChange, onUserImageOutputFormatChange,
     onImageSettingsOpenChange, onUserVideoVariantChange, touch,
-    hasVideoInput, connectedAudioName, platformModel, materialModelDisabledReason,
+    hasVideoInput, connectedAudioName, platformModel,
 }: {
     mode: CanvasNodeGenerationMode;
     config: AiConfig;
@@ -711,8 +602,7 @@ const CanvasNodeSettings = memo(function CanvasNodeSettings({
     touch: boolean;
     hasVideoInput: boolean;
     connectedAudioName?: string;
-    platformModel?: import("@/services/api/platform").PlatformModel;
-    materialModelDisabledReason?: (model: import("@/services/api/platform").PlatformModel) => string | undefined;
+    platformModel?: PlatformModelParameters;
 }) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -721,7 +611,7 @@ const CanvasNodeSettings = memo(function CanvasNodeSettings({
     if (mode === "image")
         return (
             <>
-                <ModelPicker preserveValue config={config} value={config.model} onChange={(model) => onConfigChange(nodeId, { model })} onUserChange={onUserModelChange} capability="image" optionDisabledReason={materialModelDisabledReason} {...common} />
+                <ModelPicker preserveValue config={config} value={config.model} onChange={(model) => onConfigChange(nodeId, { model })} onUserChange={onUserModelChange} capability="image" {...common} />
                 <CanvasImageSettingsPopover
                     key={nodeId}
                     config={config}
@@ -745,7 +635,7 @@ const CanvasNodeSettings = memo(function CanvasNodeSettings({
     if (mode === "video") {
         return (
             <>
-                <ModelPicker preserveValue config={config} value={config.model} onChange={(model) => onConfigChange(nodeId, { model })} onUserChange={onUserModelChange} capability="video" optionDisabledReason={materialModelDisabledReason} {...common} />
+                <ModelPicker preserveValue config={config} value={config.model} onChange={(model) => onConfigChange(nodeId, { model })} onUserChange={onUserModelChange} capability="video" {...common} />
                 <CanvasVideoSettingsPopover
                     key={nodeId}
                     config={config}
@@ -768,8 +658,6 @@ const CanvasNodeSettings = memo(function CanvasNodeSettings({
         );
     }
     if (mode === "audio") {
-        const remoteView = config.channelMode === "remote" ? selectAudioModelParameters(platformModel, config) : null;
-        const isVoiceDesign = remoteView?.voiceAction === "voice_design";
         const changeAudioSetting = (key: CanvasAudioSettingKey, value: string) => {
             const patch = audioConfigPatch(key, value);
             onUserAudioConfigChange(patch, !(key === "audioInstructions" || key === "audioLyrics" || key === "audioVoice" || key === "audioCloneConsentConfirmed" || key === "audioCloneSampleAssetId"));
@@ -780,20 +668,8 @@ const CanvasNodeSettings = memo(function CanvasNodeSettings({
         );
         return (
             <>
-                <ModelPicker preserveValue config={config} value={config.model} onChange={(model) => onConfigChange(nodeId, { model })} onUserChange={onUserModelChange} capability="audio" optionDisabledReason={materialModelDisabledReason} {...common} />
-                {config.channelMode === "remote" ? (
-                    <>
-                        <CanvasAudioSettingsPopover key={`${nodeId}:scene`} section="scene" config={config} platformModel={platformModel} buttonClassName={parameterClassName} onConfigChange={changeAudioSetting} onConfigPatch={patchAudioSettings} disabled={isRunning} />
-                        {isVoiceDesign
-                            ? <CanvasAudioSettingsPopover key={`${nodeId}:language`} section="language" config={config} platformModel={platformModel} buttonClassName={parameterClassName} onConfigChange={changeAudioSetting} onConfigPatch={patchAudioSettings} disabled={isRunning} />
-                            : <>
-                                <CanvasAudioSettingsPopover key={`${nodeId}:library`} section="library" config={config} platformModel={platformModel} connectedAudioName={connectedAudioName} buttonClassName={parameterClassName} onConfigChange={changeAudioSetting} onConfigPatch={patchAudioSettings} disabled={isRunning} />
-                                <CanvasAudioSettingsPopover key={`${nodeId}:adjustment`} section="adjustment" config={config} platformModel={platformModel} buttonClassName={parameterClassName} onConfigChange={changeAudioSetting} onConfigPatch={patchAudioSettings} disabled={isRunning} />
-                            </>}
-                    </>
-                ) : (
-                    <CanvasAudioSettingsPopover key={`${nodeId}:local-audio`} config={config} platformModel={platformModel} connectedAudioName={connectedAudioName} buttonClassName={parameterClassName} onConfigChange={changeAudioSetting} onConfigPatch={patchAudioSettings} disabled={isRunning} />
-                )}
+                <ModelPicker preserveValue config={config} value={config.model} onChange={(model) => onConfigChange(nodeId, { model })} onUserChange={onUserModelChange} capability="audio" {...common} />
+                <CanvasAudioSettingsPopover key={`${nodeId}:local-audio`} config={config} platformModel={platformModel} connectedAudioName={connectedAudioName} buttonClassName={parameterClassName} onConfigChange={changeAudioSetting} onConfigPatch={patchAudioSettings} disabled={isRunning} />
             </>
         );
     }
@@ -819,7 +695,7 @@ export function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mo
     const nodeModel = node.metadata?.model;
     const resolved = resolveCanvasGenerationDefaults({
         ...globalConfig,
-        model: globalConfig.channelMode === "remote" ? resolveActiveRemoteModel(nodeModel, mode) : resolveModelForCapability(globalConfig, nodeModel, mode),
+        model: resolveModelForCapability(globalConfig, nodeModel, mode),
         imageVariantId: node.metadata?.imageVariantId ?? globalConfig.imageVariantId ?? "",
         imageOutputFormat: node.metadata?.imageOutputFormat ?? globalConfig.imageOutputFormat ?? "",
         imageGifFrameCount: node.metadata?.imageGifFrameCount ?? globalConfig.imageGifFrameCount ?? "",

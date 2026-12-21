@@ -2,7 +2,6 @@ import { APP_LAYERS } from "@/lib/app-layers";
 import { memo, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { App, Input, Select } from "antd";
 import { Check, ChevronRight, Download, Eye, FileText, Image as ImageIcon, ListChecks, Music2, PanelLeftClose, Search, Square, Type, Video } from "lucide-react";
-import { motion } from "motion/react";
 import VirtualList from "@rc-component/virtual-list";
 import { useTranslation } from "react-i18next";
 
@@ -14,16 +13,16 @@ import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { cn } from "@/lib/utils";
 import { CANVAS_SIDE_PANEL_MAX_WIDTH, CANVAS_SIDE_PANEL_MIN_WIDTH, CANVAS_SIDE_PANEL_MOTION_MS, useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { useUserStore } from "@/stores/use-user-store";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 import { useCanvasMediaPreview } from "./use-canvas-media-preview";
 import { useCanvasCompactLayout } from "./use-canvas-compact-layout";
 import { useCanvasLayout } from "./canvas-layout-context";
-import { useUserStore } from "@/stores/use-user-store";
 
 import type { InsertAssetPayload } from "./asset-picker-modal";
 
 const PANEL_MOTION_SECONDS = CANVAS_SIDE_PANEL_MOTION_MS / 1000;
-const PANEL_EASE = [0.22, 1, 0.36, 1] as const;
+const PANEL_EASE_CSS = "cubic-bezier(0.22, 1, 0.36, 1)";
 
 export type CanvasSidePanelNode = Pick<CanvasNodeData, "id" | "type" | "title" | "metadata">;
 
@@ -108,9 +107,22 @@ export const CanvasSidePanel = memo(function CanvasSidePanel({ projectId, cloudP
     // Restoring an already-open panel must not repeatedly resize the canvas.
     // Later explicit open/close actions keep their existing transition.
     const initialMount = useRef(true);
+    const [entered, setEntered] = useState(() => panelOpen);
     useEffect(() => {
         initialMount.current = false;
     }, []);
+    useEffect(() => {
+        if (!panelMounted) {
+            setEntered(false);
+            return;
+        }
+        if (initialMount.current && panelOpen) {
+            setEntered(true);
+            return;
+        }
+        const raf = requestAnimationFrame(() => setEntered(panelOpen));
+        return () => cancelAnimationFrame(raf);
+    }, [panelMounted, panelOpen]);
 
     const startResize = (event: ReactPointerEvent<HTMLButtonElement>) => {
         if (event.button !== 0) return;
@@ -178,16 +190,23 @@ export const CanvasSidePanel = memo(function CanvasSidePanel({ projectId, cloudP
                         }}
                     />
                 ) : null}
-                <motion.aside
+                <aside
                     ref={mobilePanelRef}
                     tabIndex={-1}
                     data-canvas-mobile-side-panel
                     data-canvas-side-panel
-                    className={`fixed inset-y-0 left-0 flex flex-col overflow-hidden border-r shadow-2xl `}
-                    initial={false}
-                    animate={{ x: mobileOpen ? 0 : -width, opacity: mobileOpen ? 1 : 0 }}
-                    transition={{ duration: PANEL_MOTION_SECONDS, ease: PANEL_EASE }}
-                    style={{ zIndex: APP_LAYERS.sidebar, width: `min(${width}px, calc(100vw - 24px))`, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text, pointerEvents: mobileOpen ? undefined : "none" }}
+                    className="fixed inset-y-0 left-0 flex flex-col overflow-hidden border-r shadow-2xl"
+                    style={{
+                        zIndex: APP_LAYERS.sidebar,
+                        width: `min(${width}px, calc(100vw - 24px))`,
+                        transform: `translate3d(${mobileOpen ? 0 : -width}px, 0, 0)`,
+                        opacity: mobileOpen ? 1 : 0,
+                        transition: `transform ${PANEL_MOTION_SECONDS}s ${PANEL_EASE_CSS}, opacity ${PANEL_MOTION_SECONDS}s ${PANEL_EASE_CSS}`,
+                        background: theme.toolbar.panel,
+                        borderColor: theme.toolbar.border,
+                        color: theme.node.text,
+                        pointerEvents: mobileOpen ? undefined : "none",
+                    }}
                     data-canvas-no-zoom
                     onKeyDown={(event) => {
                         if (!mobileOpen || event.key !== "Escape" || event.nativeEvent.isComposing || event.defaultPrevented) return;
@@ -199,7 +218,7 @@ export const CanvasSidePanel = memo(function CanvasSidePanel({ projectId, cloudP
                         <PanelLeftClose className="size-4" />
                     </button>
                     {panelContents}
-                </motion.aside>
+                </aside>
             </>
         );
     }
@@ -207,26 +226,34 @@ export const CanvasSidePanel = memo(function CanvasSidePanel({ projectId, cloudP
     if (!panelMounted) return null;
 
     return (
-        <motion.div
-            className={`relative flex h-full shrink-0 `}
-            initial={initialMount.current ? false : { width: 0, opacity: 0 }}
-            animate={{ width: panelOpen ? width + 1 : 0, opacity: panelOpen ? 1 : 0 }}
-            transition={{ duration: resizing ? 0 : PANEL_MOTION_SECONDS, ease: PANEL_EASE }}
-            style={{ zIndex: APP_LAYERS.sidebar, overflow: "clip", pointerEvents: panelClosing ? "none" : undefined }}
+        <div
+            className="relative flex h-full shrink-0"
+            style={{
+                width: entered ? width + 1 : 0,
+                opacity: entered ? 1 : 0,
+                transition: resizing ? "none" : `width ${PANEL_MOTION_SECONDS}s ${PANEL_EASE_CSS}, opacity ${PANEL_MOTION_SECONDS}s ${PANEL_EASE_CSS}`,
+                zIndex: APP_LAYERS.sidebar,
+                overflow: "clip",
+                pointerEvents: panelClosing ? "none" : undefined,
+            }}
         >
-            <motion.aside
+            <aside
                 data-canvas-side-panel
                 className="relative flex h-full shrink-0 flex-col overflow-hidden border-r"
-                initial={initialMount.current ? false : { x: -48 }}
-                animate={{ x: panelClosing ? -28 : 0 }}
-                transition={{ duration: resizing ? 0 : PANEL_MOTION_SECONDS, ease: PANEL_EASE }}
-                style={{ width, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                style={{
+                    width,
+                    transform: `translate3d(${panelClosing ? -28 : entered ? 0 : -48}px, 0, 0)`,
+                    transition: resizing ? "none" : `transform ${PANEL_MOTION_SECONDS}s ${PANEL_EASE_CSS}`,
+                    background: theme.toolbar.panel,
+                    borderColor: theme.toolbar.border,
+                    color: theme.node.text,
+                }}
                 data-canvas-no-zoom
             >
                 {panelContents}
                 <button type="button" className="absolute inset-y-0 right-0 z-40 w-4 translate-x-1/2 touch-none cursor-col-resize" onPointerDown={startResize} aria-label={t("canvas.sidePanel.resize")} />
-            </motion.aside>
-        </motion.div>
+            </aside>
+        </div>
     );
 }, (previous, next) => {
     // Apply the existing geometry-free list contract to the panel boundary too.
@@ -242,7 +269,7 @@ function TabButton({ label, active, theme, onClick }: { label: string; active: b
     return (
         <button type="button" onClick={onClick} className={`relative text-sm font-semibold transition-opacity ${touch ? "pb-1" : "pb-1.5"}`} style={{ color: theme.node.text, opacity: active ? 1 : 0.45 }}>
             {label}
-            {active ? <motion.span layoutId="sidePanelTabIndicator" className="absolute inset-x-0 -bottom-px h-0.5 rounded-full" style={{ background: theme.toolbar.activeText }} transition={{ type: "spring", stiffness: 500, damping: 34 }} /> : null}
+            {active ? <span className="absolute inset-x-0 -bottom-px h-0.5 rounded-full transition-all duration-200" style={{ background: theme.toolbar.activeText }} /> : null}
         </button>
     );
 }

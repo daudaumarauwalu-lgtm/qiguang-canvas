@@ -83,7 +83,24 @@ const CanvasDisplayNodeContent = memo(function CanvasDisplayNodeContent(props: D
     const tierRef = useRef<320 | 1600>(320);
     tierRef.current = canvasPreviewTier(Math.max(data.width, data.height) * props.scale * Math.min(window.devicePixelRatio || 1, 2), tierRef.current);
     const source = { storageKey: selectedTransient && !durable ? undefined : storageKey, previewKey: primary?.generationHistoryRecordId || data.metadata?.generationHistoryRecordId, fallback, kind: video ? "video" as const : "image" as const, scope: mediaScope, tier: tierRef.current };
-    const displayIdentity = `${mediaScope}:${storageKey || fallback || ""}:${source.previewKey || ""}`;
+    const rawDisplayIdentity = `${mediaScope}:${storageKey || fallback || ""}:${source.previewKey || ""}`;
+    const handoffDisplayRef = useRef({ nodeId: data.id, storageKey, fallback, identity: rawDisplayIdentity });
+    if (
+        handoffDisplayRef.current.nodeId === data.id
+        && !handoffDisplayRef.current.storageKey
+        && Boolean(handoffDisplayRef.current.fallback)
+        && Boolean(storageKey)
+        && !fallback
+    ) {
+        handoffDisplayRef.current = { nodeId: data.id, storageKey, fallback, identity: handoffDisplayRef.current.identity };
+    } else if (
+        handoffDisplayRef.current.nodeId !== data.id
+        || handoffDisplayRef.current.storageKey !== storageKey
+        || handoffDisplayRef.current.fallback !== fallback
+    ) {
+        handoffDisplayRef.current = { nodeId: data.id, storageKey, fallback, identity: rawDisplayIdentity };
+    }
+    const displayIdentity = handoffDisplayRef.current.identity;
     // Panorama needs more pixels for interactive viewing, but not the original.
     // This wrapper is already visibility-gated. Overview disables heavy content,
     // not the lightweight result preview or its in-flight handoff.

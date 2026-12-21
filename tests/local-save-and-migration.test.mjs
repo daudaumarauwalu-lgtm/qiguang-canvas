@@ -29,7 +29,6 @@ async function bundleCanvasStore() {
         alias: {
             "@": path.resolve("web/src"),
             "#canvas-database-scope": path.resolve("web/src/lib/canvas-database-scope.ts"),
-            "#platform-api-url": path.resolve("web/src/services/api/platform-api-url.ts"),
         },
         define: {
             __APP_VERSION__: '"v1.0.0"',
@@ -103,7 +102,6 @@ test("更改保存目录后重启自动迁移数据与配置，跳过缓存且�
         fs.mkdirSync(path.join(oldDir, "projects"), { recursive: true });
         fs.mkdirSync(path.join(oldDir, "media"), { recursive: true });
         fs.mkdirSync(path.join(oldDir, "state"), { recursive: true });
-        fs.mkdirSync(path.join(oldDir, "assistant"), { recursive: true });
         fs.mkdirSync(path.join(oldDir, "agent-exports"), { recursive: true });
         fs.mkdirSync(path.join(oldDir, "browser-storage", "IndexedDB"), { recursive: true });
         fs.mkdirSync(path.join(oldDir, "browser-storage", "Local Storage"), { recursive: true });
@@ -114,7 +112,6 @@ test("更改保存目录后重启自动迁移数据与配置，跳过缓存且�
         fs.writeFileSync(path.join(oldDir, "projects", "proj-1.json"), '{"id":"proj-1"}', "utf8");
         fs.writeFileSync(path.join(oldDir, "media", "image_demo_1234.png"), "pngdata", "utf8");
         fs.writeFileSync(path.join(oldDir, "state", "generation-history.json"), '{"version":1}', "utf8");
-        fs.writeFileSync(path.join(oldDir, "assistant", "session_1234.json"), '{"schemaVersion":1}', "utf8");
         fs.writeFileSync(path.join(oldDir, "agent-exports", "demo.png"), "png", "utf8");
         fs.writeFileSync(path.join(oldDir, "browser-storage", "IndexedDB", "000001.log"), "idb", "utf8");
         fs.writeFileSync(path.join(oldDir, "browser-storage", "Local Storage", "000001.log"), "ls", "utf8");
@@ -134,7 +131,6 @@ test("更改保存目录后重启自动迁移数据与配置，跳过缓存且�
         assert.equal(fs.existsSync(path.join(newDir, "projects", "proj-1.json")), true);
         assert.equal(fs.existsSync(path.join(newDir, "media", "image_demo_1234.png")), true);
         assert.equal(fs.existsSync(path.join(newDir, "state", "generation-history.json")), true);
-        assert.equal(fs.existsSync(path.join(newDir, "assistant", "session_1234.json")), true);
         assert.equal(fs.existsSync(path.join(newDir, "agent-exports", "demo.png")), true);
         assert.equal(fs.existsSync(path.join(newDir, "browser-storage", "IndexedDB", "000001.log")), true);
         assert.equal(fs.existsSync(path.join(newDir, "browser-storage", "Local Storage", "000001.log")), true);

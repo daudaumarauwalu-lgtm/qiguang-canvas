@@ -4,14 +4,13 @@ import { createCanvasDocumentEditor } from "@/lib/canvas/canvas-document-editor"
 import type { CanvasTaskObservation } from "@/lib/canvas/canvas-node-observation";
 import type { CanvasHistoryEntry } from "@/lib/canvas/canvas-edit-history";
 import type { CanvasTextHistoryLinkOperation, CanvasTextHistoryLinkRequest } from "@/lib/canvas/canvas-text-history-link";
-import { clearCanvasChangeContext, recordCanvasChangeSources } from "@/services/canvas-project-persistence";
 import { clearLiveCanvasHistoryNodes, setLiveCanvasHistoryNodes } from "@/services/generation-history-runtime";
 
 const emptyDocument = (): CanvasHistoryEntry => ({ nodes: [], connections: [], chatSessions: [], activeChatId: null, backgroundMode: "dots", showImageInfo: false });
 
 export function useCanvasDocument(projectId: string, scope: string, onCommittedNodeIds?: (nodeIds: readonly string[]) => void) {
     const { canUpdateLocally, subscribeInvalidation } = useCanvasEditorAccess();
-    const editor = useMemo(() => createCanvasDocumentEditor(emptyDocument(), canUpdateLocally, projectId, (sources, operations) => recordCanvasChangeSources(projectId, sources, operations), onCommittedNodeIds), [canUpdateLocally, onCommittedNodeIds, projectId, scope]);
+    const editor = useMemo(() => createCanvasDocumentEditor(emptyDocument(), canUpdateLocally, projectId, onCommittedNodeIds), [canUpdateLocally, onCommittedNodeIds, projectId, scope]);
     const snapshot = useSyncExternalStore(editor.subscribe, editor.getSnapshot);
     const nodesRef = useRef(snapshot.document.nodes);
     const connectionsRef = useRef(snapshot.document.connections);
@@ -57,8 +56,6 @@ export function useCanvasDocument(projectId: string, scope: string, onCommittedN
     }, [editor, subscribeInvalidation]);
     useEffect(() => () => {
         clearLiveCanvasHistoryNodes(projectId);
-        // 离开页面后没有对应内容，未保存的来源批次不能再跟着下一个画布。
-        clearCanvasChangeContext(projectId);
     }, [projectId]);
     return { ...snapshot.document, ...setters, editor, nodesRef, connectionsRef, historyState: { canUndo: snapshot.canUndo, canRedo: snapshot.canRedo } };
 }

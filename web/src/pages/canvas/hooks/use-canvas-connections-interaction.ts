@@ -3,34 +3,17 @@ import type { Dispatch, MouseEvent as ReactMouseEvent, MutableRefObject, Pointer
 import { nanoid } from "nanoid";
 
 import type { PendingConnectionCreate } from "@/components/canvas/canvas-create-menus";
-import { buildNodeGenerationContext } from "@/components/canvas/canvas-node-generation";
 import { getNodeSpec } from "@/constant/canvas";
 import { audioConnectionSourcePatch } from "@/lib/canvas/canvas-audio-source-selection";
 import { planCanvasBatchConnections } from "@/lib/canvas/canvas-batch-connections";
 import { findCanvasConnectionDropTarget } from "@/lib/canvas/canvas-connection-drop-target";
 import { isCanvasConnectionSurface } from "@/lib/canvas/canvas-connection-hit-layer";
-import { buildGenerationConfig } from "@/lib/canvas/canvas-generation-helpers";
-import { checkImageMaterialSpecs } from "@/lib/canvas/canvas-image-material-specs";
-import { imageOperationInputError } from "@/lib/canvas/canvas-image-operation";
-import {
-    buildCompatibleMaterialModelPatch,
-    evaluateModelMaterialCompatibility,
-    evaluateSelectedMaterialCompatibility,
-    findFirstCompatibleMaterialModel,
-    formatMaterialConnectionRejection,
-    type CanvasMaterialCounts,
-    type CanvasMaterialMode,
-} from "@/lib/canvas/canvas-model-material-compatibility";
 import { applyNodeConfigPatch, createCanvasNode } from "@/lib/canvas/canvas-node-factory";
 import { normalizeConnection } from "@/lib/canvas/canvas-node-geometry";
 import { nextNumberedCanvasNodeTitle } from "@/lib/canvas/canvas-node-naming";
-import { planCanvasVideoEditConnectionCleanup } from "@/lib/canvas/canvas-video-edit-connections";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
-import { selectImageModelParameters, selectVideoModelParameters } from "@/lib/platform-model-parameters";
-import { matchRemoteModel } from "@/services/platform-model-directory";
 import {
     canvasGenerationCreationPatch,
-    canvasGenerationModelSwitchPatch,
     canvasGenerationPreferenceChannel,
     useCanvasGenerationPreferencesStore,
 } from "@/stores/canvas/use-canvas-generation-preferences-store";
@@ -53,7 +36,6 @@ import type {
     CanvasDocumentHandle,
     CanvasTranslate,
     ConnectionDropTarget,
-    PlatformDirectoryHandle,
 } from "./canvas-project-types";
 
 type UseCanvasConnectionsInteractionParams = {
@@ -65,7 +47,6 @@ type UseCanvasConnectionsInteractionParams = {
     setConnections: CanvasDocumentHandle["setConnections"];
     documentEditor: CanvasDocumentHandle["editor"];
     effectiveConfig: AiConfig;
-    platformDirectory: PlatformDirectoryHandle;
     autoNumberMediaNodes: boolean;
     dragFrame: ReturnType<typeof createCanvasDragFrame>;
     containerRef: RefObject<HTMLDivElement | null>;
@@ -103,7 +84,6 @@ export function useCanvasConnectionsInteraction({
     setConnections,
     documentEditor,
     effectiveConfig,
-    platformDirectory,
     autoNumberMediaNodes,
     dragFrame,
     containerRef,
@@ -169,23 +149,11 @@ export function useCanvasConnectionsInteraction({
     }, [pendingConnectionCreateRef, setConnecting, setBatchConnecting]);
 
     const isBatchSourceEligible = useCallback((source: CanvasNodeData) => getNodeDefinition(source.type)?.hasSourceHandle ?? true, []);
-    const getVideoEditDurationLimit = useCallback((targetNodeId: string, sourceNodes = nodesRef.current) => {
-        const target = sourceNodes.find((node) => node.id === targetNodeId);
-        if (!target) return null;
-        const generationConfig = buildGenerationConfig(effectiveConfig, target, "video");
-        if (generationConfig.channelMode !== "remote" || generationConfig.videoMode !== "videoEdit") return null;
-        const model = matchRemoteModel(platformDirectory.models, generationConfig.model, "video");
-        return selectVideoModelParameters(model, generationConfig, { hasVideoInput: true }).modePolicy?.videoDurationLimit || null;
-    }, [effectiveConfig, nodesRef, platformDirectory.models]);
+    const getVideoEditDurationLimit = useCallback((_targetNodeId: string, _sourceNodes = nodesRef.current) => null, [nodesRef]);
 
-    const validateVideoEditConnectionSources = useCallback((targetNodeId: string, sourceNodeIds: string[], sourceNodes = nodesRef.current) => {
-        const limit = getVideoEditDurationLimit(targetNodeId, sourceNodes);
-        if (!limit) return { acceptedSourceNodeIds: sourceNodeIds, messages: [] as string[] };
-        const candidateConnections = sourceNodeIds.map((fromNodeId, index) => ({ id: `candidate:${index}`, fromNodeId, toNodeId: targetNodeId }));
-        const plan = planCanvasVideoEditConnectionCleanup({ nodes: sourceNodes, connections: candidateConnections, targetNodeId, limit });
-        const removed = new Set(plan.removedSourceNodeIds);
-        return { acceptedSourceNodeIds: sourceNodeIds.filter((sourceNodeId) => !removed.has(sourceNodeId)), messages: plan.messages };
-    }, [getVideoEditDurationLimit, nodesRef]);
+    const validateVideoEditConnectionSources = useCallback((_targetNodeId: string, sourceNodeIds: string[], _sourceNodes = nodesRef.current) => {
+        return { acceptedSourceNodeIds: sourceNodeIds, messages: [] as string[] };
+    }, [nodesRef]);
 
     const planMaterialAwareConnection = useCallback(({
         targetNodeId,
@@ -197,81 +165,14 @@ export function useCanvasConnectionsInteraction({
         candidateConnections: CanvasConnection[];
         sourceNodes?: CanvasNodeData[];
         existingConnections?: CanvasConnection[];
-    }) => {
+    }): { ok: true; patch: Partial<NonNullable<CanvasNodeData["metadata"]>> | undefined } | { ok: false; message: string } => {
         const target = sourceNodes.find((node) => node.id === targetNodeId);
-        const materialMode: CanvasMaterialMode | null = target?.type === CanvasNodeType.Image
-            ? "image"
-            : target?.type === CanvasNodeType.Video
-                ? "video"
-                : target?.type === CanvasNodeType.Audio ? "audio" : null;
-        if (!target || !materialMode) return { ok: true as const, patch: undefined };
-
-        const readCounts = (context: ReturnType<typeof buildNodeGenerationContext>): CanvasMaterialCounts => {
-            return { image: context.referenceImages.length, video: context.referenceVideos.length, audio: context.referenceAudios.length };
-        };
-        const existingCounts = readCounts(buildNodeGenerationContext(targetNodeId, sourceNodes, existingConnections, ""));
-        const candidateContext = buildNodeGenerationContext(targetNodeId, sourceNodes, candidateConnections, "");
-        const candidateCounts = readCounts(candidateContext);
-        const hasMaterialChange = (Object.keys(candidateCounts) as Array<keyof CanvasMaterialCounts>)
-            .some((kind) => candidateCounts[kind] !== existingCounts[kind]);
+        if (!target || (target.type !== CanvasNodeType.Image && target.type !== CanvasNodeType.Video && target.type !== CanvasNodeType.Audio)) {
+            return { ok: true as const, patch: undefined };
+        }
         const audioSourcePatch = audioConnectionSourcePatch(targetNodeId, sourceNodes, existingConnections, candidateConnections);
-        if (effectiveConfig.channelMode !== "remote") return { ok: true as const, patch: audioSourcePatch };
-        if (platformDirectory.status !== "ready") return { ok: false as const, message: "模型列表加载中，请稍后重试" };
-
-        const generationConfig = { ...buildGenerationConfig(effectiveConfig, target, materialMode), ...audioSourcePatch };
-        const currentModel = matchRemoteModel(platformDirectory.models, generationConfig.model, materialMode);
-        const imageOperation = materialMode === "image" ? selectImageModelParameters(currentModel || undefined, generationConfig).imageOperation : undefined;
-        if (imageOperation) {
-            const error = imageOperationInputError(imageOperation, candidateCounts.image, candidateCounts.video, candidateCounts.audio, true);
-            return error ? { ok: false as const, message: error } : { ok: true as const, patch: undefined };
-        }
-        const checkImageSpecs = (model: Parameters<typeof selectImageModelParameters>[0] = currentModel, config: Parameters<typeof selectImageModelParameters>[1] = generationConfig) => {
-            if (materialMode !== "image") return undefined;
-            return checkImageMaterialSpecs(selectImageModelParameters(model || undefined, config).referenceImageLimit,
-                candidateContext.referenceImages.map(ref => { const node = sourceNodes.find(item => item.id === ref.id); return { name: node?.title, bytes: node?.metadata?.bytes, mimeType: node?.metadata?.mimeType }; })).message;
-        };
-        const acceptCurrentModel = () => {
-            const specMessage = checkImageSpecs();
-            return specMessage ? { ok: false as const, message: specMessage } : { ok: true as const, patch: audioSourcePatch };
-        };
-        if (!hasMaterialChange) return acceptCurrentModel();
-        const existingTotal = existingCounts.image + existingCounts.video + existingCounts.audio;
-        if (existingTotal > 0) {
-            const compatibility = evaluateSelectedMaterialCompatibility(currentModel, materialMode, candidateCounts, generationConfig);
-            return compatibility.compatible
-                ? acceptCurrentModel()
-                : { ok: false as const, message: formatMaterialConnectionRejection(compatibility, existingCounts, candidateCounts) };
-        }
-
-        if (currentModel) {
-            const exact = evaluateSelectedMaterialCompatibility(currentModel, materialMode, candidateCounts, generationConfig);
-            if (exact.compatible) return acceptCurrentModel();
-        }
-        const selected = currentModel && evaluateModelMaterialCompatibility(currentModel, materialMode, candidateCounts).compatible
-            ? { model: currentModel }
-            : findFirstCompatibleMaterialModel(platformDirectory.models, materialMode, candidateCounts);
-        if (!selected) return { ok: false as const, message: "当前没有模型支持这组素材" };
-
-        const changingModel = selected.model.id !== currentModel?.id;
-        const basePatch = changingModel
-            ? canvasGenerationModelSwitchPatch(
-                useCanvasGenerationPreferencesStore.getState().preferences,
-                canvasGenerationPreferenceChannel(effectiveConfig),
-                materialMode,
-                selected.model.id,
-                selected.model,
-            )
-            : {};
-        if (!basePatch) return { ok: false as const, message: "当前没有模型支持这组素材" };
-        const materialPatch = buildCompatibleMaterialModelPatch(selected.model, materialMode, candidateCounts, { ...generationConfig, ...basePatch });
-        if (!materialPatch) return { ok: false as const, message: "当前没有模型支持这组素材" };
-        const nextSpecMessage = checkImageSpecs(selected.model, { ...generationConfig, ...basePatch, ...materialPatch, count: String(materialPatch.count ?? basePatch.count ?? generationConfig.count) });
-        if (nextSpecMessage) return { ok: false as const, message: nextSpecMessage };
-        return {
-            ok: true as const,
-            patch: { ...basePatch, ...materialPatch, ...audioSourcePatch } as Partial<NonNullable<CanvasNodeData["metadata"]>>,
-        };
-    }, [connectionsRef, effectiveConfig, nodesRef, platformDirectory.models, platformDirectory.status]);
+        return { ok: true as const, patch: audioSourcePatch };
+    }, [connectionsRef, nodesRef]);
 
     const duplicateTargetIds = useMemo(() => {
         if (!connectingParams && !batchConnecting) return new Set<string>();
@@ -396,12 +297,9 @@ export function useCanvasConnectionsInteraction({
                 useCanvasGenerationPreferencesStore.getState().preferences,
                 canvasGenerationPreferenceChannel(effectiveConfig),
                 mode,
-                effectiveConfig.channelMode === "remote"
-                    ? (model) => platformDirectory.status !== "ready" || Boolean(matchRemoteModel(platformDirectory.models, model, mode))
-                    : undefined,
             ) || undefined;
         },
-        [effectiveConfig, platformDirectory.models, platformDirectory.status],
+        [effectiveConfig],
     );
 
     const createDefaultNode = useCallback((type: CanvasNodeTypeId, position: Position) => {

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { timeCanvasSave } from "@/services/canvas-save-timing";
 import { nanoid } from "nanoid";
 import type { CanvasNodeData, Position } from "@/types/canvas";
 import { createCanvasNode } from "@/lib/canvas/canvas-node-factory";
@@ -65,7 +64,7 @@ export function useCanvasFileImports(options: Options) {
                 source,
                 {
                     operations: options.operations,
-                    prepare: (file, signal) => timeCanvasSave(options.projectId, "import-prepare", () => prepareCanvasFile(file, signal, { projectId: options.projectId, userId: options.userId })),
+                    prepare: (file, signal) => prepareCanvasFile(file, signal, { projectId: options.projectId, userId: options.userId }),
                     beforeRun: options.beforeRun,
                     waitForCommit: options.waitForCommit,
                     commit: (entries) => {

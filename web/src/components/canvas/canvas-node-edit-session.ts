@@ -7,7 +7,6 @@ export type CanvasNodeEditSelection = {
 };
 
 export type CanvasNodeEditSnapshot = {
-    inputStamp?: import("@/lib/canvas/canvas-edit-order").CanvasEditStamp;
     nodeId: string;
     field: CanvasNodeEditField;
     draft: string;

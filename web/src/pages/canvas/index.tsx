@@ -6,12 +6,11 @@ import { useTranslation } from "react-i18next";
 
 import { CanvasDeleteProjectsDialog } from "@/components/canvas/canvas-delete-projects-dialog";
 import { CanvasProjectCard } from "@/components/canvas/canvas-project-card";
-import { flushCanvasLocalSave, observeCanvasStorage, useCanvasLocalReadStatus, useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { flushCanvasLocalSave, useCanvasLocalReadStatus, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { importCanvasProjects } from "@/lib/canvas/canvas-export";
 import { hasAgentUrlBootstrap } from "@/lib/agent/agent-url-bootstrap";
 import { searchCanvasLibrary, useCanvasProjectLibrary, type CanvasLibraryProject } from "@/pages/canvas/hooks/use-canvas-project-library";
 import { useCanvasProjectDownload } from "@/pages/canvas/hooks/use-canvas-project-download";
-import { createCanvasOpenStorageTiming, type CanvasOpenStart } from "@/services/canvas-open-timing";
 
 export default function CanvasPage() {
     const { message } = App.useApp();
@@ -77,23 +76,16 @@ export default function CanvasPage() {
     const mode = searchParams.get("mode");
     const agentMode = mode === "new" || mode === "recent" || mode === "choose";
     const agentQuery = agentMode ? `?${searchParams.toString()}` : "";
-    const enterProject = (id: string, canvasOpenStart?: CanvasOpenStart) => {
+    const enterProject = (id: string) => {
         const agentHash = hasAgentUrlBootstrap(window.location.hash) ? window.location.hash : "";
-        navigate(`/canvas/${id}${agentQuery}${agentHash}`, { replace: Boolean(agentHash), state: { canvasOpenStart } });
+        navigate(`/canvas/${id}${agentQuery}${agentHash}`, { replace: Boolean(agentHash) });
     };
     const createAndEnter = () => enterProject(createProject(t("canvas.defaultTitle", { count: library.projects.length + 1 })));
 
     const openEntry = async (entry: CanvasLibraryProject) => {
         if (!hydrated) return;
-        const start: CanvasOpenStart = { at: performance.now(), timeOrigin: performance.timeOrigin, source: "list" };
-        const storage = createCanvasOpenStorageTiming();
-        const stop = observeCanvasStorage(storage.observe);
-        try {
-            const id = entry.local?.id;
-            if (id) enterProject(id, { ...start, storage: storage.snapshot() });
-        } finally {
-            stop();
-        }
+        const id = entry.local?.id;
+        if (id) enterProject(id);
     };
 
     const importCanvas = async (fileInput?: File | File[] | FileList | null) => {

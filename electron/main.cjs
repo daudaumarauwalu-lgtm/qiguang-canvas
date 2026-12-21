@@ -1,11 +1,11 @@
 const crypto = require("node:crypto");
 const path = require("node:path");
 const fs = require("node:fs");
-const { pathToFileURL } = require("node:url");
 const { app, BrowserWindow, dialog, Menu, nativeImage, net, protocol, shell } = require("electron");
 
 const { createAgentMcpServerManager } = require("./agent-mcp-server.cjs");
 const { scrubModelsManifest } = require("./agent-mcp-tools.cjs");
+const { createChromiumFetch } = require("./chromium-fetch.cjs");
 const { startLocalProxyServer } = require("./local-proxy.cjs");
 const { createVideoTranscoder } = require("./media/video-transcoder.cjs");
 const {
@@ -14,6 +14,7 @@ const {
     ensureDir,
     ensureInitialConfigFiles,
     getBundledResourceDir,
+    guessMimeTypeFromExt,
     handleMediaProtocolRequest,
     serveLocalFileProtocolRequest,
     readJsonSafe,
@@ -89,7 +90,6 @@ const {
     projectsDir,
     mediaDir,
     stateDir,
-    assistantDir,
     agentExportsDir,
     channelsFile,
     updateFile,
@@ -168,7 +168,6 @@ function getRuntimeSnapshot() {
         projectsDir,
         mediaDir,
         stateDir,
-        assistantDir,
         agentExportsDir,
         configFilePath: channelsFile,
         agentMcpFilePath: agentMcpFile,
@@ -472,11 +471,20 @@ app.whenReady().then(async () => {
             // Fall back to static asset serving
         }
         const filePath = resolveWebAssetPath(request.url);
-        return net.fetch(pathToFileURL(filePath).toString());
+        const assetStat = filePath ? fs.statSync(filePath, { throwIfNoEntry: false }) : null;
+        if (!assetStat || !assetStat.isFile()) {
+            return serveLocalFileProtocolRequest(request, null);
+        }
+        return serveLocalFileProtocolRequest(request, {
+            filePath,
+            mimeType: guessMimeTypeFromExt(filePath),
+            bytes: assetStat.size,
+        });
     });
 
+    const chromiumFetch = createChromiumFetch(net);
     proxyInfo = await startLocalProxyServer({
-        fetchImpl: (url, init) => net.fetch(url, init),
+        fetchImpl: chromiumFetch,
     });
     agentMcpManager = createAgentMcpServerManager({
         agentMcpFile,
@@ -492,12 +500,12 @@ app.whenReady().then(async () => {
         configDir,
         projectsDir,
         stateDir,
-        assistantDir,
         agentExportsDir,
         channelsFile,
         updateFile,
         userPreferencesFile,
         skillDirPath,
+        chromiumFetch,
         getMainWindow: () => mainWindow,
         getMediaRepo: () => mediaRepo,
         getVideoTranscoder: () => videoTranscoder,

@@ -12,8 +12,6 @@ import { getCanvasLocalProjectReferenceRoots, useCanvasLocalReadStatus, useCanva
 import { readAssetCanonicalState, useAssetLocalReadStatus, useAssetStore } from "@/stores/use-asset-store";
 import type { GenerationHistoryInput, GenerationTextAssetDeletionTarget } from "@/types/generation-history";
 
-const assistantStore = localforage.createInstance({ name: canvasDatabaseName(), storeName: "canvas_assistant" });
-
 const MIGRATION_KEY = "canvas-history-4b-v1";
 const migrationStore = localforage.createInstance({ name: canvasDatabaseName(), storeName: "generation_history_migrations" });
 const imageLogStore = localforage.createInstance({ name: canvasDatabaseName(), storeName: "image_generation_logs" });
@@ -173,13 +171,7 @@ export async function readCurrentCanvasCloudReferences() {
 }
 
 async function readCurrentCanvasHistoryProjects() {
-    // A page can hold a stale or conflicted editor snapshot. Canonical projects and
-    // every durable draft also keep their media alive, including after tab closure.
-    const assistantReferences: unknown[] = [];
-    // Drafts and pending questions can now own originals without a canvas node.
-    // Include backups too: unreadable/migrated histories must not lose their material.
-    await assistantStore.iterate(value => { assistantReferences.push(value); });
-    return [...await getCanvasLocalProjectReferenceRoots(), ...useCanvasStore.getState().projects, ...assistantReferences];
+    return [...await getCanvasLocalProjectReferenceRoots(), ...useCanvasStore.getState().projects];
 }
 
 const scheduleBrowserRetention = createRetentionScheduler({

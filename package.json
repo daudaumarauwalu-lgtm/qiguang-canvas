@@ -1,7 +1,7 @@
 {
   "name": "qiguang-huajing-desktop",
   "productName": "栖光画境",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "栖光画境 - 纯本地运行的开源无限画布桌面软件",
   "private": true,
   "license": "MIT",
@@ -22,6 +22,8 @@
     "electron-builder": "26.0.12"
   },
   "dependencies": {
-    "@ffmpeg-installer/ffmpeg": "^1.1.0"
+    "@ffmpeg-installer/ffmpeg": "^1.1.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.6.7"
   }
 }

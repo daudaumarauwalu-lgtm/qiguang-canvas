@@ -1,5 +1,6 @@
-import { acquireMediaPreview, acquireMediaPreviewFrame, createLocalMediaPreview, createLocalVideoPreviewFromUrl } from "@/services/media-preview-cache";
+import { acquireMediaPreview, acquireMediaPreviewFrame, createLocalImagePreviewFromUrl, createLocalMediaPreview, createLocalVideoPreviewFromUrl } from "@/services/media-preview-cache";
 import { getDesktopMediaProtocolUrl, isDesktopMediaAvailable } from "@/services/desktop-media-storage";
+import { withLocalProxy } from "@/stores/use-config-store";
 import { type CanvasPreviewTier, type CanvasPreviewVariant, canvasImageTaskContentPath, canvasTaskPreviewDescriptorPath, canvasTaskVideoContentPath, isCanvasPendingUploadContent, resolveCanvasPreviewContent } from "@/services/canvas-media-preview-source";
 import { readCanvasMediaPreview, readCanvasTaskPreviewDescriptor } from "@/services/api/canvas-media-preview";
 import { restoreCanvasMissingImage } from "@/services/canvas-cloud-missing-media";
@@ -105,7 +106,14 @@ export function acquireCanvasMediaPreview(source: CanvasPreviewSource, signal: A
         const content = await resolveCanvasPreviewContent(source, readSignal);
         readSignal.throwIfAborted();
         if (content) return readCanvasTaskPreviewWhenReady(content, variant, readSignal, allowOriginal);
-        if (!source.storageKey) return null;
+        if (!source.storageKey) {
+            const rawFallback = source.fallback?.trim();
+            if (!rawFallback) return null;
+            const resolvedUrl = /^https?:\/\//i.test(rawFallback) ? withLocalProxy(rawFallback) : rawFallback;
+            return source.kind === "video"
+                ? createLocalVideoPreviewFromUrl(resolvedUrl, readSignal, side)
+                : createLocalImagePreviewFromUrl(resolvedUrl, readSignal, side);
+        }
         if (source.kind === "video" && isDesktopMediaAvailable()) {
             const protocolUrl = await getDesktopMediaProtocolUrl(source.storageKey);
             readSignal.throwIfAborted();

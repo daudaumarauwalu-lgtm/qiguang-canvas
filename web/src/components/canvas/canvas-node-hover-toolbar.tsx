@@ -10,14 +10,12 @@ import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { formatBytes, getDataUrlByteSize } from "@/lib/image-utils";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { useThemeStore } from "@/stores/use-theme-store";
-import { useUserStore } from "@/stores/use-user-store";
 import { CanvasNodeType, type CanvasNodeData, type ViewportTransform } from "@/types/canvas";
 import type { CanvasNodeToolbarItem } from "@/types/canvas-plugin";
 import { CanvasImageEditMenu } from "./canvas-image-edit-menu";
 import { IMAGE_QUICK_TOOLS_STORAGE_KEY, buildImageToolbarTools, defaultImageQuickToolIds, readImageQuickToolsConfig, type ImageQuickToolId } from "./canvas-image-toolbar-tools";
 import { useCanvasCompactLayout } from "./use-canvas-compact-layout";
 import { useCanvasSoftKeyboardOpen } from "./canvas-mobile-viewport";
-import { isSubmissionUnknownRefundNotice } from "@/services/api/platform-generation-request";
 import { useCanvasLayout } from "./canvas-layout-context";
 import { partitionCanvasTouchTools } from "./canvas-touch-chrome";
 import type { CanvasNodeArrangement } from "@/lib/canvas/canvas-node-arrangement";
@@ -147,7 +145,6 @@ export function CanvasNodeHoverToolbar({
     const hasAudioTask = isAudio && Boolean(node.metadata?.audioTaskId);
     const saveFailed = canvasVideoTaskSaveFailed(node);
     const canRetry = !saveFailed && node.metadata?.status === "error"
-        && !isSubmissionUnknownRefundNotice(node.metadata?.errorDetails)
         && !hasImageTask
         && !hasAudioTask
         && !(isVideo && Boolean(node.metadata?.videoTaskId) && !hasVideo);
@@ -266,7 +263,6 @@ export function CanvasNodeHoverToolbar({
 
 export function CanvasNodeInfoModal({ node, open, onClose }: { node: CanvasNodeData | null; open: boolean; onClose: () => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const isCloudAuthenticated = useUserStore((state) => state.sessionStatus === "authenticated" && Boolean(state.user?.id));
     const { t } = useTranslation();
     const imageBytes = node?.type === CanvasNodeType.Image
         ? (node.metadata?.bytes || (node.metadata?.content ? getDataUrlByteSize(node.metadata.content) : 0))

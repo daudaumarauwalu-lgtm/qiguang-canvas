@@ -35,32 +35,69 @@ async function readFirstFrame(storageKey: string | undefined, src: string, signa
         }
         video.muted = true;
         video.playsInline = true;
-        // Request decoded pixels, not metadata alone. The shared decoder is
-        // detached immediately after its first frame, including ignored ranges.
-        video.preload = "auto";
+        // Start with metadata so Range-capable servers only send container headers + first keyframe,
+        // and promote to auto only if metadata alone hasn't decoded frame 0 yet.
+        video.preload = "metadata";
         const frame = await new Promise<Blob>((resolve, reject) => {
-            const cleanup = () => { clearTimeout(timer); signal.removeEventListener("abort", abort); };
-            const finish = (error?: Error, blob?: Blob) => { cleanup(); error ? reject(error) : blob ? resolve(blob) : reject(new Error("视频封面暂时无法读取")); };
+            let captured = false;
+            const cleanup = () => {
+                clearTimeout(timer);
+                signal.removeEventListener("abort", abort);
+                if (video) {
+                    video.onloadedmetadata = null;
+                    video.onloadeddata = null;
+                    video.onseeked = null;
+                    video.onerror = null;
+                }
+            };
+            const finish = (error?: Error, blob?: Blob) => {
+                if (captured && !error) return;
+                captured = true;
+                cleanup();
+                error ? reject(error) : blob ? resolve(blob) : reject(new Error("视频封面暂时无法读取"));
+            };
             const abort = () => finish(signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError"));
-            timer = setTimeout(() => finish(new Error("视频封面读取超时")), 10_000);
-            video!.onerror = () => finish(new Error("视频封面暂时无法读取"));
-            video!.onloadeddata = () => { if (video) video.currentTime = 0; };
-            video!.onseeked = () => {
-                if (!video || signal.aborted) return;
+            const captureDecodedFrame = () => {
+                if (captured || !video || signal.aborted) return false;
+                if (video.videoWidth <= 0 || video.videoHeight <= 0 || video.readyState < 2) return false;
                 const ratio = Math.min(1, side / Math.max(video.videoWidth, video.videoHeight));
                 const canvas = document.createElement("canvas");
                 canvas.width = Math.max(1, Math.round(video.videoWidth * ratio));
                 canvas.height = Math.max(1, Math.round(video.videoHeight * ratio));
                 try {
                     canvas.getContext("2d")!.drawImage(video, 0, 0, canvas.width, canvas.height);
-                    // Cross-origin legacy videos may be drawable but taint the
-                    // offscreen canvas. Keep that first frame visible even when
-                    // it cannot be safely exported into the shared Blob cache.
                     displayFrame(video, canvas.width, canvas.height);
-                    canvas.toBlob((blob) => finish(undefined, blob || undefined), "image/webp", 0.8);
+                    canvas.toBlob((blob) => {
+                        cleanup();
+                        if (blob) resolve(blob);
+                        else reject(new Error("视频封面暂时无法读取"));
+                    }, "image/webp", 0.8);
+                    captured = true;
+                    return true;
                 } catch {
                     finish(new Error("视频封面暂时无法读取"));
+                    return true;
                 }
+            };
+            timer = setTimeout(() => finish(new Error("视频封面读取超时")), 25_000);
+            video!.onerror = () => finish(new Error("视频封面暂时无法读取"));
+            video!.onloadedmetadata = () => {
+                if (!video || signal.aborted || captureDecodedFrame()) return;
+                video.preload = "auto";
+                try {
+                    video.currentTime = 0.001;
+                } catch {
+                    // Non-seekable stream will fire loadeddata once first frame arrives
+                }
+            };
+            video!.onloadeddata = () => {
+                if (!video || signal.aborted || captureDecodedFrame()) return;
+                try {
+                    video.currentTime = 0.001;
+                } catch {}
+            };
+            video!.onseeked = () => {
+                captureDecodedFrame();
             };
             signal.addEventListener("abort", abort, { once: true });
             if (signal.aborted) return abort();

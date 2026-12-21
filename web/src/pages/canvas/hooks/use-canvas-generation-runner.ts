@@ -47,24 +47,11 @@ import type { CanvasTaskObservationKind } from "@/lib/canvas/canvas-node-observa
 import { fitNodeSize, nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
 import { buildCanvasNodeOutboundPrompt } from "@/lib/canvas/canvas-prompt-metrics";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
-import { selectImageModelParameters } from "@/lib/platform-model-parameters";
 import { requestCanvasAudioGeneration } from "@/services/api/audio";
 import { requestEdit, requestGeneration, requestImageQuestion, type GeneratedImage } from "@/services/api/image";
-import { isPlatformErrorCode, platformImageTaskResultIdentity, recoverPlatformImageArchive, recoverPlatformMediaArchive, resolvePlatformModel } from "@/services/api/platform";
-import { platformRemoteCapabilityError } from "@/services/api/platform-boundary";
-import {
-    isClosedPlatformUnrecoverableTask,
-    isConfirmedPlatformSubmissionUnknownRefund,
-    isConfirmedPlatformTaskFailure,
-    isPlatformTaskReviewRequired,
-    platformGenerationTiming,
-} from "@/services/api/platform-generation-request";
-import { canvasDiagnosticErrorCode, reportCanvasDiagnostic } from "@/services/canvas-change-diagnostics";
-import { readCanvasGeneratedMedia } from "@/services/canvas-generated-media";
 import { recordCanvasMediaOutput } from "@/services/canvas-media-history-background";
 import { historyPreservationErrorMessage, recordDurableOutput, resolveCanvasTextPrimary } from "@/services/generation-history-producers";
-import { uploadImage } from "@/services/image-storage";
-import { matchRemoteModel } from "@/services/platform-model-directory";
+import { prepareImmediateGeneratedImage } from "@/services/image-storage";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { generationConfigProblem, type AiConfig } from "@/stores/use-config-store";
 import { useGenerationHistoryStore } from "@/stores/use-generation-history-store";
@@ -83,7 +70,6 @@ import {
     type CanvasImageDeliveryReceipt,
     type CanvasPageScopeHandle,
     type CanvasTranslate,
-    type PlatformDirectoryHandle,
 } from "./canvas-project-types";
 
 type GenerationDeliveryApi = ReturnType<typeof useCanvasGenerationDelivery>;
@@ -106,7 +92,6 @@ type UseCanvasGenerationRunnerParams = {
     resumeMediaTaskRef: MutableRefObject<((node: CanvasNodeData) => Promise<void>) | null>;
     effectiveConfig: AiConfig;
     isAiConfigReady: (config: AiConfig, model: string, capability: "image" | "text" | "video" | "audio") => boolean;
-    platformDirectory: PlatformDirectoryHandle;
     blockNewAccountMediaRequest: (generation?: boolean) => Promise<boolean>;
     preserveNodeHistory: (node: CanvasNodeData) => Promise<CanvasNodeData>;
     observeTaskUpdate: ObserveTaskUpdateCallback;
@@ -135,7 +120,6 @@ export function useCanvasGenerationRunner({
     resumeMediaTaskRef,
     effectiveConfig,
     isAiConfigReady,
-    platformDirectory,
     blockNewAccountMediaRequest,
     preserveNodeHistory,
     observeTaskUpdate,
@@ -160,6 +144,8 @@ export function useCanvasGenerationRunner({
         requireCloudProjectId,
         deliverViewerImage,
         deliverImageTaskResult,
+        scheduleBackgroundImageArchive,
+        scheduleBackgroundAudioArchive,
         completeVideoNodeTask,
         pollVideoNodeTask,
         recordMediaTaskFailure,
@@ -172,20 +158,12 @@ export function useCanvasGenerationRunner({
             if (!initialNode || generationRequestsRef.current.has(nodeId)) return;
             let sourceNode: CanvasNodeData = withCanvasGenerationHistoryReceipts(initialNode, useGenerationHistoryStore.getState().records);
             if (sourceNode.metadata?.videoTaskId && !canvasVideoTaskSaveFailed(sourceNode)) { await pollVideoNodeTask(sourceNode); return; }
-            if (sourceNode.metadata?.imageTaskId || sourceNode.metadata?.audioTaskId || sourceNode.type === "panorama:viewer" && sourceNode.metadata?.taskReviewRequired) { await resumeMediaTaskRef.current?.(sourceNode); return; }
             if ((sourceNode.metadata?.generationCards?.filter(card => isCanvasGenerationHistoryCard(card) && (card.status !== "success" || !card.resultIds?.length)).length || 0) >= 256) {
                 message.warning("该节点的失败记录较多，请删除一些失败卡片后再生成。"); return;
             }
             if (hasUnsupportedCanvasOptions(sourceNode.metadata)) { message.warning(CANVAS_OPTION_UPDATE_MESSAGE); return; }
             const capturedMetadata = sourceNode.metadata;
-            const submittedConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode);
-            const submittedOperation = mode === "image" && submittedConfig.channelMode === "remote" ? selectImageModelParameters(matchRemoteModel(platformDirectory.models, submittedConfig.model, "image") || undefined, submittedConfig).imageOperation : undefined;
-            let submittedContext = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, submittedOperation ? "" : prompt, submittedOperation ? undefined : promptDocument);
-            if (submittedOperation) {
-                const error = imageOperationInputError(submittedOperation, submittedContext.referenceImages.length, submittedContext.referenceVideos.length, submittedContext.referenceAudios.length);
-                if (error) { message.warning(error); return; }
-                submittedContext = { ...submittedContext, prompt: "", referenceImages: submittedOperation.kind === "swapFace" ? orderSwapFaceImages(submittedContext.referenceImages, capturedMetadata?.imageSwapFaceSourceId) : submittedContext.referenceImages };
-            }
+            let submittedContext = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, prompt, promptDocument);
             if (submittedContext.invalidReferences?.length) {
                 message.warning(`参考引用“${submittedContext.invalidReferences[0].label}”当前不可用，请重新连接素材或删除这处引用标签。`);
                 return;
@@ -202,18 +180,7 @@ export function useCanvasGenerationRunner({
             const runController = startGenerationRequest(nodeId, nodeId, nodeId);
             try {
                 const baseGenerationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode, { hasVideoInput: submittedContext.referenceVideos.length > 0 });
-                const generationConfig =
-                    mode === "image"
-                        ? freezeCanvasImageGenerationConfig(
-                              baseGenerationConfig,
-                              baseGenerationConfig.channelMode === "remote" ? (await resolvePlatformModel(baseGenerationConfig, baseGenerationConfig.model)) || undefined : undefined,
-                          )
-                        : baseGenerationConfig;
-                const platformBoundaryError = platformRemoteCapabilityError(generationConfig, mode);
-                if (platformBoundaryError) {
-                    message.warning(platformBoundaryError);
-                    return;
-                }
+                const generationConfig = mode === "image" ? freezeCanvasImageGenerationConfig(baseGenerationConfig) : baseGenerationConfig;
                 if (!isAiConfigReady(generationConfig, generationConfig.model, mode)) {
                     message.warning(generationConfigProblem(generationConfig, generationConfig.model, mode));
                     return;
@@ -333,7 +300,7 @@ export function useCanvasGenerationRunner({
                                 imageTaskRecoveryBlocked: undefined,
                                 taskReviewRequired: undefined,
                                 deletedImageResults: undefined,
-                                prompt: submittedOperation ? capturedMetadata?.prompt : effectivePrompt,
+                                prompt: effectivePrompt,
                                 generationPrompt: effectivePrompt,
                                 status: NODE_STATUS_LOADING,
                                 images: imageIds.map((id, generationResultOrdinal) => ({ id, generationResultOrdinal, status: NODE_STATUS_LOADING, content: "", naturalWidth: 0, naturalHeight: 0, bytes: 0, mimeType: "" })),
@@ -391,15 +358,6 @@ export function useCanvasGenerationRunner({
                                     );
                                     generatedImages = batch.slots;
                                     batchTaskId = batch.taskId;
-                                    const readable = generatedImages.flatMap((slot): CanvasTransientTaskImage[] => {
-                                        if (slot.status !== "success" || !batchTaskId) return [];
-                                        const identity = platformImageTaskResultIdentity(slot.image.dataUrl);
-                                        return identity?.taskId === batchTaskId && identity.ordinal === slot.resultOrdinal
-                                            ? [{ scope: mediaScope, taskId: batchTaskId, runId, slotId: slot.slotId, resultOrdinal: slot.resultOrdinal, url: slot.image.dataUrl }] : [];
-                                    });
-                                    if (readable.length && !controller.signal.aborted && !pageScope.signal.aborted) {
-                                        setTransientImageByNode((current) => ({ ...current, [rootId]: readable }));
-                                    }
                                     if (batch.error) {
                                         firstError = batch.error;
                                         hasFailure = true;
@@ -423,8 +381,7 @@ export function useCanvasGenerationRunner({
                                     if (isGenerationCanceled(error)) return true;
                                     firstError = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
                                     hasFailure = true;
-                                    reviewRequired = isPlatformTaskReviewRequired(error);
-                                    for (const slot of nodesRef.current.find((node) => node.id === rootId)?.metadata?.images || []) observeTaskUpdate({ nodeId: rootId, kind: "image", runId, slotId: slot.id }, "failed", (node) => ({ ...node, metadata: { ...node.metadata, ...(reviewRequired ? { taskReviewRequired: true } : {}), images: node.metadata?.images?.map((image) => image.id === slot.id ? { ...image, status: NODE_STATUS_ERROR, errorDetails: firstError } : image) } }), undefined, platformGenerationTiming(error));
+                                    for (const slot of nodesRef.current.find((node) => node.id === rootId)?.metadata?.images || []) observeTaskUpdate({ nodeId: rootId, kind: "image", runId, slotId: slot.id }, "failed", (node) => ({ ...node, metadata: { ...node.metadata, images: node.metadata?.images?.map((image) => image.id === slot.id ? { ...image, status: NODE_STATUS_ERROR, errorDetails: firstError } : image) } }));
                                 }
                                 for (const generated of generatedImages) {
                                     if (generated.status === "error") continue;
@@ -455,8 +412,9 @@ export function useCanvasGenerationRunner({
                                                 }
                                             }
                                         } else {
-                                            const uploaded = await uploadImage(image.blob || image.dataUrl, { signal: controller.signal });
-                                            const displayUrl = uploaded.url || (image.blob ? "" : image.dataUrl);
+                                            const prepared = await prepareImmediateGeneratedImage(image, { signal: controller.signal });
+                                            const uploaded = prepared.uploaded;
+                                            const displayUrl = prepared.displayUrl;
                                             const historyId = nanoid();
                                             recordCanvasMediaOutput({ id: historyId, status: "success", kind: "image", origin: "ai", source: "canvas-image", canvasNodeId: canvasNodeHistoryKey(projectId, rootId), title: effectivePrompt.slice(0, 32), prompt: effectivePrompt, model: generationConfig.model, storageKey: uploaded.storageKey, fallbackUrl: displayUrl, width: uploaded.width, height: uploaded.height, bytes: uploaded.bytes, mimeType: uploaded.mimeType });
                                             const item: CanvasNodeImage = { id: imageId, generationHistoryRecordId: historyId, status: NODE_STATUS_SUCCESS, content: durableMediaContent(uploaded.storageKey, displayUrl), storageKey: uploaded.storageKey, ...(uploaded.width ? { naturalWidth: uploaded.width } : {}), ...(uploaded.height ? { naturalHeight: uploaded.height } : {}), bytes: uploaded.bytes, mimeType: uploaded.mimeType };
@@ -481,6 +439,15 @@ export function useCanvasGenerationRunner({
                                                     },
                                                 };
                                             });
+                                            if (prepared.pendingRemoteUrl) {
+                                                scheduleBackgroundImageArchive(rootId, prepared.pendingRemoteUrl, imageId, {
+                                                    id: historyId,
+                                                    title: effectivePrompt.slice(0, 32),
+                                                    prompt: effectivePrompt,
+                                                    model: generationConfig.model,
+                                                    source: "canvas-image",
+                                                });
+                                            }
                                             hasSuccess = true;
                                             deliveredSlotIds.add(imageId);
                                         }
@@ -675,23 +642,25 @@ export function useCanvasGenerationRunner({
                         try {
                             const audio = await requestCanvasAudioGeneration(generationConfig, effectivePrompt, {
                                 ...audioRequestOptions(audioId, controller.signal),
-                                cloudProjectId: requireCloudProjectId,
-                                prepareCanvasTarget: preparationSignal => prepareGenerationTarget(audioId, "audio", preparationSignal),
                                 signal: controller.signal,
-                                taskId: generationConfig.channelMode === "remote" ? sourceNode.metadata?.audioTaskId : undefined,
-                                clientContext: { canvasId: projectId, nodeId: audioId },
                                 images: generationContext.referenceImages,
                                 videos: generationContext.referenceVideos,
                                 audios: generationContext.referenceAudios,
                                 onPreview: (url, taskId) => showTaskMediaPreview(audioId, controller.signal, url, taskId),
-                                onTaskId: async (audioTaskId, rejection) => persistGenerationTaskIdentity(audioId, { audioTaskId }, {
-                                    kind: "audio", runId, taskId: audioTaskId, phase: "progress", persistencePhase: "before-request", signal: controller.signal, rejection,
-                                }),
                             });
                             const historyRecord = recordCanvasMediaOutput({ ...(audio.taskId ? { id: `light:${audio.taskId}:0`, resultIdentity: `canvas-audio-task:${audio.taskId}:0` } : {}), status: "success", kind: "audio", origin: "ai", source: "canvas-audio", canvasNodeId: canvasNodeHistoryKey(projectId, audioId), title: effectivePrompt.slice(0, 32), prompt: effectivePrompt, model: generationConfig.model, storageKey: audio.storageKey, fallbackUrl: audio.url, bytes: audio.bytes, mimeType: audio.mimeType, durationMs: audio.durationMs });
                             controller.signal.throwIfAborted();
                             pageScope.signal.throwIfAborted();
                             observeTaskUpdate({ nodeId: audioId, kind: "audio", runId, resultId: historyRecord?.id }, "completed", (node) => ({ ...node, metadata: { ...replaceAudioMetadata(node.metadata, audio), audioTaskId: undefined, generationHistoryRecordId: historyRecord?.id, generationRunId: runId } }));
+                            if (audio.pendingRemoteUrl) {
+                                scheduleBackgroundAudioArchive(audioId, audio.pendingRemoteUrl, {
+                                    id: historyRecord?.id,
+                                    title: effectivePrompt.slice(0, 32),
+                                    prompt: effectivePrompt,
+                                    model: generationConfig.model,
+                                    source: "canvas-audio",
+                                });
+                            }
                         } catch (error) {
                             if (!isGenerationCanceled(error)) {
                                 recordMediaTaskFailure({ nodeId: audioId, kind: "audio", runId, error, forceNodeError: true });
@@ -805,13 +774,15 @@ export function useCanvasGenerationRunner({
                 } catch (error) {
                     if (isGenerationCanceled(error)) return;
                     const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
-                    const reviewRequired = isPlatformTaskReviewRequired(error);
                     const hasObservedMediaTarget = generatedTargets.some((item) => item.kind !== "text");
-                    const isAudioPrepError = mode === "audio" && Boolean(canvasDiagnosticErrorCode(error)?.startsWith("REFERENCE_PREPARATION_"));
+                    const errorCode = typeof error === "object" && error && "code" in error && typeof (error as { code?: unknown }).code === "string"
+                        ? (error as { code: string }).code
+                        : undefined;
+                    const isAudioPrepError = mode === "audio" && Boolean(errorCode?.startsWith("REFERENCE_PREPARATION_"));
                     if (isAudioPrepError && !hasObservedMediaTarget) {
                         message.error({ content: errorDetails, key: `audio-preparation:${nodeId}` });
                     } else if (shouldShowCanvasGenerationErrorToast({ hasObservedTargetNode: hasObservedMediaTarget })) {
-                        (reviewRequired ? message.warning : message.error)(errorDetails);
+                        message.error(errorDetails);
                     }
                     const targetIds = new Set(generatedTargetNodeIds);
                     if (markSourceStatus && !targetIds.has(nodeId) && sourceStatusRunId) {
@@ -830,7 +801,7 @@ export function useCanvasGenerationRunner({
                     const runId = taskRunId(runController.signal);
                     for (const target of generatedTargets) {
                         if (target.kind === "text") {
-                            observeTaskUpdate({ nodeId: target.id, kind: "text", runId }, "failed", (item) => ({ ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } }), undefined, platformGenerationTiming(error));
+                            observeTaskUpdate({ nodeId: target.id, kind: "text", runId }, "failed", (item) => ({ ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } }));
                         } else {
                             recordMediaTaskFailure({ nodeId: target.id, kind: target.kind, runId, error, forceNodeError: true });
                         }
@@ -842,7 +813,7 @@ export function useCanvasGenerationRunner({
                 finishGenerationRequest(nodeId, runController);
             }
         },
-        [audioRequestOptions, beginTaskObservation, blockNewAccountMediaRequest, completeVideoNodeTask, connectionsRef, deliverImageTaskResult, deliverViewerImage, documentEditor, editorAccess, effectiveConfig, finishGenerationRequest, generationRequestsRef, imageDeliveryReceiptsRef, imageRequestOptions, isAiConfigReady, mediaScope, message, nodesRef, observeTaskUpdate, pageScope, persistGenerationTaskIdentity, platformDirectory.models, pollVideoNodeTask, prepareGenerationTarget, preserveNodeHistory, projectId, recordMediaTaskFailure, reportGenerationProgress, reportTaskIdentityFailure, requireCloudProjectId, resumeMediaTaskRef, setConnections, setExpandedBatchNodeIds, setNodes, setTransientImageByNode, showTaskMediaPreview, startGenerationRequest, t, taskRunId],
+        [audioRequestOptions, beginTaskObservation, blockNewAccountMediaRequest, completeVideoNodeTask, connectionsRef, deliverImageTaskResult, deliverViewerImage, documentEditor, editorAccess, effectiveConfig, finishGenerationRequest, generationRequestsRef, imageDeliveryReceiptsRef, imageRequestOptions, isAiConfigReady, mediaScope, message, nodesRef, observeTaskUpdate, pageScope, persistGenerationTaskIdentity, pollVideoNodeTask, prepareGenerationTarget, preserveNodeHistory, projectId, recordMediaTaskFailure, reportGenerationProgress, reportTaskIdentityFailure, requireCloudProjectId, resumeMediaTaskRef, scheduleBackgroundAudioArchive, scheduleBackgroundImageArchive, setConnections, setExpandedBatchNodeIds, setNodes, setTransientImageByNode, showTaskMediaPreview, startGenerationRequest, t, taskRunId],
     );
 
     useEffect(() => {
@@ -850,25 +821,9 @@ export function useCanvasGenerationRunner({
     }, [generateNodeRef, handleGenerateNode]);
 
     const handleRetryNode = useCallback(
-        async (node: CanvasNodeData, imageId?: string, recoverArchive = false) => {
+        async (node: CanvasNodeData, imageId?: string, _recoverArchive = false) => {
             if (!editorAccess.canEdit()) return;
             if (generationRequestsRef.current.has(node.id)) return;
-            if (node.type === CanvasNodeType.Video && node.metadata?.taskReviewRequired) {
-                if (!canvasVideoReviewOwnsSelection(node)) {
-                    message.warning("这是一条历史任务记录，请切换到最新任务后核对平台状态。");
-                    return;
-                }
-                if (node.metadata.videoTaskId) {
-                    await pollVideoNodeTask(node);
-                    return;
-                }
-                message.warning("当前任务记录暂时无法匹配，请稍后核对平台状态。");
-                return;
-            }
-            if (node.metadata?.taskReviewRequired && !node.metadata?.imageTaskId && !node.metadata?.videoTaskId && !node.metadata?.audioTaskId) {
-                message.warning("原任务编号尚未恢复，请重新打开画布或联系管理员核查");
-                return;
-            }
             if (node.metadata?.videoTaskId) {
                 await pollVideoNodeTask(node);
                 return;
@@ -882,31 +837,20 @@ export function useCanvasGenerationRunner({
                 await handleGenerateNode(node.id, "text", prompt, node.metadata?.promptDocument);
                 return;
             }
-            if (node.type === "panorama:viewer" && !node.metadata?.imageTaskId) {
+            if (node.type === "panorama:viewer") {
                 await handleGenerateNode(node.id, "image", node.metadata?.prompt || "", node.metadata?.promptDocument);
                 return;
             }
             const sourceNode = node;
-            const savedImageMetadata = hasImageTaskIdentity(node) || node.type === CanvasNodeType.Image ? node.metadata : undefined;
+            const savedImageMetadata = node.type === CanvasNodeType.Image ? node.metadata : undefined;
             const hasSavedImageMetadata = Boolean(savedImageMetadata?.generationType);
             const retryMode: CanvasNodeGenerationMode = node.type === CanvasNodeType.Text ? "text" : node.type === CanvasNodeType.Video ? "video" : node.type === CanvasNodeType.Audio ? "audio" : "image";
-            const resumingImageTask = retryMode === "image" && Boolean(node.metadata?.imageTaskId);
-            const resumingPlatformTask = resumingImageTask || (retryMode === "audio" && Boolean(node.metadata?.audioTaskId));
-            if (!resumingPlatformTask && hasUnsupportedCanvasOptions(node.metadata)) { message.warning(CANVAS_OPTION_UPDATE_MESSAGE); return; }
-            if (!resumingPlatformTask && retryMode !== "text" && (await blockNewAccountMediaRequest())) return;
-            const retryConfig = buildRetryGenerationConfig(effectiveConfig, sourceNode, node, retryMode);
-            const generationConfig = resumingPlatformTask ? { ...retryConfig, channelMode: "remote" as const } : retryConfig;
-            if (!resumingPlatformTask && retryMode === "image" && generationConfig.channelMode === "remote"
-                && selectImageModelParameters(matchRemoteModel(platformDirectory.models, generationConfig.model, "image") || undefined, generationConfig).imageOperation) {
-                await handleGenerateNode(node.id, "image", "");
-                return;
-            }
-            const platformBoundaryError = platformRemoteCapabilityError(generationConfig, retryMode);
-            if (!resumingPlatformTask && platformBoundaryError) {
-                message.warning(platformBoundaryError);
-                return;
-            }
-            if (!resumingPlatformTask && !isAiConfigReady(generationConfig, generationConfig.model, retryMode)) {
+            const resumingImageTask = false;
+            const resumingPlatformTask = false;
+            if (hasUnsupportedCanvasOptions(node.metadata)) { message.warning(CANVAS_OPTION_UPDATE_MESSAGE); return; }
+            if (retryMode !== "text" && (await blockNewAccountMediaRequest())) return;
+            const generationConfig = buildRetryGenerationConfig(effectiveConfig, sourceNode, node, retryMode);
+            if (!isAiConfigReady(generationConfig, generationConfig.model, retryMode)) {
                 message.warning(generationConfigProblem(generationConfig, generationConfig.model, retryMode));
                 return;
             }
@@ -977,7 +921,6 @@ export function useCanvasGenerationRunner({
             if (resumingImageTask && node.type !== "panorama:viewer" && node.metadata?.imageTaskId && adoptedNode.metadata) {
                 imageRecoveryPlan = planCanvasImageTaskRecovery(adoptedNode.metadata, node.metadata.imageTaskId);
                 if (imageRecoveryPlan.status === "unsafe") {
-                    reportCanvasDiagnostic({ localProjectId: projectId, ownerId: accountId, category: "generation", event: "task_recovery_blocked", stage: "image", code: imageRecoveryPlan.reason, nodeId: node.id, taskId: node.metadata.imageTaskId, count: adoptedNode.metadata.images?.length || 0, outcome: "failed" });
                     try {
                         await persistGenerationTaskIdentity(node.id, { status: NODE_STATUS_ERROR, errorDetails: imageRecoveryPlan.error, imageTaskRecoveryBlocked: true });
                     } catch (error) {
@@ -1030,10 +973,6 @@ export function useCanvasGenerationRunner({
             }));
 
             try {
-                if (recoverArchive && resumingImageTask && node.metadata?.taskReviewRequired && node.metadata.imageTaskId) {
-                    await recoverPlatformImageArchive(node.metadata.imageTaskId, controller.signal);
-                    controller.signal.throwIfAborted();
-                }
                 if (node.type === "panorama:viewer" && node.metadata?.imageTaskId) {
                     const options = imageRequestOptions(node.id, controller.signal, node.metadata.imageTaskId);
                     const result = await requestGeneration({ ...generationConfig, count: "1" }, prompt, options);
@@ -1064,25 +1003,23 @@ export function useCanvasGenerationRunner({
                     return;
                 }
                 if (node.type === CanvasNodeType.Audio) {
-                    if (recoverArchive && node.metadata?.taskReviewRequired && node.metadata.audioTaskId) {
-                        await recoverPlatformMediaArchive("audio", node.metadata.audioTaskId, controller.signal);
-                        controller.signal.throwIfAborted();
-                    }
                     const audio = await requestCanvasAudioGeneration(generationConfig, prompt, {
                         ...audioRequestOptions(node.id, controller.signal),
-                        cloudProjectId: requireCloudProjectId,
-                        prepareCanvasTarget: preparationSignal => prepareGenerationTarget(node.id, "audio", preparationSignal),
                         signal: controller.signal,
-                        taskId: generationConfig.channelMode === "remote" ? node.metadata?.audioTaskId : undefined,
-                        clientContext: { canvasId: projectId, nodeId: node.id },
                         audios: context?.referenceAudios || [],
                         onPreview: (url, taskId) => showTaskMediaPreview(node.id, controller.signal, url, taskId),
-                        onTaskId: async (audioTaskId, rejection) => persistGenerationTaskIdentity(node.id, { audioTaskId }, {
-                            kind: "audio", runId, taskId: audioTaskId, phase: "progress", persistencePhase: "before-request", signal: controller.signal, rejection,
-                        }),
                     });
                     const historyRecord = recordCanvasMediaOutput({ ...(audio.taskId ? { id: `light:${audio.taskId}:0`, resultIdentity: `canvas-audio-task:${audio.taskId}:0` } : {}), status: "success", kind: "audio", origin: "ai", source: "canvas-retry", canvasNodeId: canvasNodeHistoryKey(projectId, node.id), title: node.title, prompt, model: generationConfig.model, storageKey: audio.storageKey, fallbackUrl: audio.url, bytes: audio.bytes, mimeType: audio.mimeType, durationMs: audio.durationMs });
                     observeTaskUpdate({ nodeId: node.id, kind: "audio", runId, resultId: historyRecord?.id }, "completed", (item) => ({ ...item, metadata: { ...replaceAudioMetadata(item.metadata, audio), audioTaskId: undefined, generationHistoryRecordId: historyRecord?.id, generationRunId: runId } }));
+                    if (audio.pendingRemoteUrl) {
+                        scheduleBackgroundAudioArchive(node.id, audio.pendingRemoteUrl, {
+                            id: historyRecord?.id,
+                            title: node.title,
+                            prompt,
+                            model: generationConfig.model,
+                            source: "canvas-retry",
+                        });
+                    }
                     return;
                 }
 
@@ -1091,12 +1028,20 @@ export function useCanvasGenerationRunner({
                         slots.map(async (slot) => {
                             if (slot.status === "error") return slot;
                             try {
-                                const uploaded = taskId
-                                    ? await readCanvasGeneratedMedia(requireCloudProjectId(), taskId, slot.resultOrdinal, "image", controller.signal, mediaScope)
-                                    : await uploadImage(slot.image.blob || slot.image.dataUrl, { signal: controller.signal });
-                                const displayUrl = uploaded.url || (slot.image.blob ? "" : slot.image.dataUrl);
+                                const prepared = await prepareImmediateGeneratedImage(slot.image, { signal: controller.signal });
+                                const uploaded = prepared.uploaded;
+                                const displayUrl = prepared.displayUrl || uploaded.url || (slot.image.blob ? "" : slot.image.dataUrl);
                                 const historyId = taskId ? `light:${taskId}:${slot.resultOrdinal}` : nanoid();
                                 recordCanvasMediaOutput({ id: historyId, ...(taskId ? { resultIdentity: `canvas-image-task:${taskId}:${slot.resultOrdinal}` } : {}), status: "success", kind: "image", origin: "ai", source: "canvas-retry", canvasNodeId: canvasNodeHistoryKey(projectId, node.id), title: node.title, prompt, model: generationConfig.model, storageKey: uploaded.storageKey, fallbackUrl: displayUrl, width: uploaded.width, height: uploaded.height, bytes: uploaded.bytes, mimeType: uploaded.mimeType });
+                                if (prepared.pendingRemoteUrl) {
+                                    scheduleBackgroundImageArchive(node.id, prepared.pendingRemoteUrl, slot.slotId, {
+                                        id: historyId,
+                                        title: node.title,
+                                        prompt,
+                                        model: generationConfig.model,
+                                        source: "canvas-retry",
+                                    });
+                                }
                                 return {
                                     slotId: slot.slotId,
                                     status: "success" as const,
@@ -1249,25 +1194,11 @@ export function useCanvasGenerationRunner({
                 if (isGenerationCanceled(error)) return;
                 const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
                 const resumedImageTaskId = resumingImageTask ? node.metadata?.imageTaskId : undefined;
-                const resumedAudioTaskId = node.type === CanvasNodeType.Audio ? node.metadata?.audioTaskId : undefined;
-                const confirmedImageTaskFailure = typeof resumedImageTaskId === "string" && (
-                    isConfirmedPlatformTaskFailure(error, resumedImageTaskId)
-                    || isConfirmedPlatformSubmissionUnknownRefund(error, resumedImageTaskId)
-                    || isClosedPlatformUnrecoverableTask(error, resumedImageTaskId)
-                    || isPlatformErrorCode(error, "LIGHT_TASK_GONE")
-                );
-                const reviewRequired = isPlatformTaskReviewRequired(error);
-                const resumedTaskId = resumedImageTaskId || resumedAudioTaskId;
-                const clearReview = !reviewRequired && typeof resumedTaskId === "string" && (
-                    isConfirmedPlatformTaskFailure(error, resumedTaskId)
-                    || isClosedPlatformUnrecoverableTask(error, resumedTaskId)
-                    || isPlatformErrorCode(error, "LIGHT_TASK_GONE")
-                );
                 const currentTaskId = nodesRef.current.find((item) => item.id === node.id)?.metadata?.imageTaskId;
                 const failureTaskId = resumedImageTaskId || currentTaskId;
                 if (retryMode === "text") {
                     message.error(errorDetails);
-                    observeTaskUpdate({ nodeId: node.id, kind: "text", runId, taskId: failureTaskId, slotId: imageId }, "failed", (item) => ({ ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } }), undefined, platformGenerationTiming(error));
+                    observeTaskUpdate({ nodeId: node.id, kind: "text", runId, taskId: failureTaskId, slotId: imageId }, "failed", (item) => ({ ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } }));
                 } else {
                     recordMediaTaskFailure({
                         nodeId: node.id,
@@ -1276,8 +1207,8 @@ export function useCanvasGenerationRunner({
                         error,
                         taskId: failureTaskId,
                         slotId: imageId,
-                        clearReview,
-                        forceNodeError: confirmedImageTaskFailure || node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio,
+                        clearReview: false,
+                        forceNodeError: node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio,
                         resumedImageTaskId,
                     });
                 }
@@ -1285,7 +1216,7 @@ export function useCanvasGenerationRunner({
                 finishGenerationRequest(node.id, controller);
             }
         },
-        [accountId, audioRequestOptions, beginTaskObservation, blockNewAccountMediaRequest, completeVideoNodeTask, connectionsRef, deliverImageTaskResult, deliverViewerImage, editorAccess, effectiveConfig, finishGenerationRequest, generationRequestsRef, handleGenerateNode, imageDeliveryReceiptsRef, imageRequestOptions, isAiConfigReady, mediaScope, message, nodesRef, observeTaskUpdate, pageScope, persistGenerationTaskIdentity, platformDirectory.models, pollVideoNodeTask, prepareGenerationTarget, preserveNodeHistory, projectId, recordMediaTaskFailure, reportTaskIdentityFailure, requireCloudProjectId, setNodes, showTaskMediaPreview, startGenerationRequest, t],
+        [accountId, audioRequestOptions, beginTaskObservation, blockNewAccountMediaRequest, completeVideoNodeTask, connectionsRef, deliverImageTaskResult, deliverViewerImage, editorAccess, effectiveConfig, finishGenerationRequest, generationRequestsRef, handleGenerateNode, imageDeliveryReceiptsRef, imageRequestOptions, isAiConfigReady, mediaScope, message, nodesRef, observeTaskUpdate, pageScope, persistGenerationTaskIdentity, pollVideoNodeTask, prepareGenerationTarget, preserveNodeHistory, projectId, recordMediaTaskFailure, reportTaskIdentityFailure, requireCloudProjectId, scheduleBackgroundAudioArchive, scheduleBackgroundImageArchive, setNodes, showTaskMediaPreview, startGenerationRequest, t],
     );
 
     resumeMediaTaskRef.current = handleRetryNode;

@@ -10,8 +10,6 @@ import { inferMediaScale } from "@/lib/media-size";
 import { imageParameterPatch, normalizeImageCount } from "@/lib/platform-model-parameters";
 import { imageGenerationSummary } from "@/lib/canvas/canvas-generation-summary";
 import { resolveLocalImageModelParameters } from "@/lib/midjourney-local";
-import { usePlatformModelDirectory } from "@/hooks/use-platform-model-directory";
-import { filterRemoteModels, matchRemoteModel } from "@/services/platform-model-directory";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { AiConfig } from "@/stores/use-config-store";
 import { canvasPopoverLayout } from "./canvas-popover-layout";
@@ -40,21 +38,14 @@ export function CanvasImageSettingsPopover({ config, onConfigChange, onImageVari
     const [internalOpen, setOpen] = useState(false);
     const open = controlledOpen ?? internalOpen;
     const [buttonRect, setButtonRect] = useState<DOMRect | null>(null);
-    const directory = usePlatformModelDirectory(config.channelMode === "remote");
-    const selected = config.channelMode === "remote"
-        ? matchRemoteModel(directory.models, config.model || config.imageModel, "image") || filterRemoteModels(directory.models, "image")[0]
-        : resolveLocalImageModelParameters(config, config.model || config.imageModel);
-    const effectiveConfig = config.channelMode !== "remote" && selected
-        ? { ...config, ...imageParameterPatch(selected, config, true) }
-        : config;
+    const selected = resolveLocalImageModelParameters(config, config.model || config.imageModel);
+    const effectiveConfig = selected ? { ...config, ...imageParameterPatch(selected, config, true) } : config;
     const remote = imageGenerationSummary(selected, effectiveConfig, t("settingsPanels.common.defaultVersion"));
     const scale = /^[124]k$/i.test(config.size) ? config.size : inferMediaScale(config.size);
     const localResolution = scale === "auto" ? t("settingsPanels.common.auto") : scale.toUpperCase();
-    const summary = config.channelMode === "remote"
-        ? remote ? `${remote.version}·${remote.resolution}·${t("canvas.controls.generations", { count: remote.count })}` : t("settingsPanels.common.parameters")
-        : remote
-            ? `${remote.version}·${remote.resolution}·直出4张`
-            : `${t("settingsPanels.common.defaultVersion")}·${localResolution}·${t("canvas.controls.images", { count: normalizeImageCount(config.count) })}`;
+    const summary = remote
+        ? `${remote.version}·${remote.resolution}·直出4张`
+        : `${t("settingsPanels.common.defaultVersion")}·${localResolution}·${t("canvas.controls.images", { count: normalizeImageCount(config.count) })}`;
     const updateOpen = (nextOpen: boolean) => {
         setOpen(nextOpen);
         onOpenChange?.(nextOpen);

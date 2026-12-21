@@ -14,8 +14,6 @@ import { prepareCanvasImageBlob, startCanvasLocalImageResult } from "@/services/
 import { requestVideoGeneration, storeGeneratedVideo } from "@/services/api/video";
 import { recordDurableOutput } from "@/services/generation-history-producers";
 import { generationConfigProblem, decodeChannelModel, selectableModelsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
-import { activeRemoteModels } from "@/services/platform-model-directory";
-import { assertPlatformRemoteCapability } from "@/services/api/platform-boundary";
 import { buildGenerationConfig } from "@/lib/canvas/canvas-generation-helpers";
 import { buildNodeContext } from "@/lib/canvas/plugin-node-context";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
@@ -63,7 +61,6 @@ export function usePluginHost(params: PluginHostParams) {
         const toReferences = (refs?: string[]): ReferenceImage[] => (refs || []).filter(Boolean).map((src, index) => ({ id: `plugin-ref-${index}`, name: `ref-${index}.png`, type: "image/png", dataUrl: src }));
         // Admission uses the same model directory as the canvas; plugins receive an actionable error.
         const ensureReady = (config: AiConfig, capability: ModelCapability) => {
-            assertPlatformRemoteCapability(config, capability);
             if (!isAiConfigReady(config, config.model, capability)) {
                 throw new Error(generationConfigProblem(config, config.model, capability));
             }
@@ -109,9 +106,7 @@ export function usePluginHost(params: PluginHostParams) {
                 return { text };
             },
             // List configured models for a capability; labels use the model name without the channel prefix.
-            listModels: (capability) => effectiveConfig.channelMode === "remote"
-                ? activeRemoteModels(capability as ModelCapability | undefined).map(model => ({ value: model.id, label: model.displayName || model.model || model.id }))
-                : selectableModelsByCapability(effectiveConfig, capability as ModelCapability | undefined).map((value) => ({ value, label: decodeChannelModel(value)?.model || value })),
+            listModels: (capability) => selectableModelsByCapability(effectiveConfig, capability as ModelCapability | undefined).map((value) => ({ value, label: decodeChannelModel(value)?.model || value })),
             defaultModel: (capability) => buildGenerationConfig(effectiveConfig, undefined, capability).model,
         };
     }, [assertCanEdit, effectiveConfig, isAiConfigReady, t]);

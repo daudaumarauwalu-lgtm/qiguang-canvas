@@ -1,5 +1,3 @@
-import type { PlatformSessionStatus } from "@/services/api/platform-session";
-
 export type CanvasCloudSyncState = "local" | "pending" | "syncing" | "synced" | "conflict" | "blocked";
 
 export const canvasCloudSyncBlockedReasons = [
@@ -41,9 +39,4 @@ export type CanvasCloudSyncAttemptResult = Omit<CanvasCloudSummary, "userId"> & 
     userId?: string;
     confirmedGeneration?: CanvasGenerationSaveTarget;
     waitingForMediaImport?: true;
-};
-
-export type CanvasCloudSyncSession = {
-    status: PlatformSessionStatus;
-    user: { id: string } | null;
 };

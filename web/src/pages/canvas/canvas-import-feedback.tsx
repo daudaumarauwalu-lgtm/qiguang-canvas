@@ -1,6 +1,5 @@
 import { Check, ChevronDown, ChevronUp, FileImage, Film, Music, X } from "lucide-react";
 import { readCanvasUploadRows, subscribeCanvasUploadRows, dismissCanvasUploadRows, canvasUploadStatusText, canvasUploadPercent, type CanvasUploadRow } from "@/services/canvas-upload-status";
-import { retryCanvasMediaUpload } from "@/services/canvas-project-persistence";
 import { useCanvasMediaPreview } from "@/components/canvas/use-canvas-media-preview";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CanvasImportFeedback } from "./hooks/use-canvas-file-imports";
@@ -18,8 +17,6 @@ export function CanvasImportFeedbackPanel({ scope, batches, retry, dismiss, them
     const rows = useSyncExternalStore(useCallback(listener => subscribeCanvasUploadRows(scope, listener), [scope]), useCallback(() => readCanvasUploadRows(scope), [scope]));
     const [collapsed, setCollapsed] = useState(false);
     const [hiddenBatches, setHiddenBatches] = useState<readonly string[]>([]);
-    const [retrying, setRetrying] = useState(false);
-    const [retryError, setRetryError] = useState("");
     const visibleBatches = batches.filter(batch => !hiddenBatches.includes(batch.id));
     const successKey = rows.length && rows.every(row => row.complete) && !visibleBatches.length
         ? JSON.stringify(rows.map(row => row.localKey)) : "";
@@ -65,13 +62,6 @@ export function CanvasImportFeedbackPanel({ scope, batches, retry, dismiss, them
                     {canvasUploadStatusText(row)}
                 </span>
             </div>)}
-            {rows.some(row => row.error || row.saveError) && <button type="button" disabled={retrying} onClick={async () => {
-                setRetrying(true); setRetryError("");
-                try { await retryCanvasMediaUpload(scope.slice(scope.indexOf(":") + 1)); }
-                catch { setRetryError("重试未能完成，请保留页面后再试"); }
-                finally { setRetrying(false); }
-            }}>{retrying ? "正在重试" : rows.some(row => row.error) ? "重试上传" : "重试保存"}</button>}
-            {retryError && <p role="alert">{retryError}</p>}
             {visibleBatches.map((batch) => (
                 <div key={batch.id} className="mb-2 last:mb-0">
                     <p role="status">{batch.running ? `0%` : `${batch.failures.length} 个文件准备失败，等待重试`}</p>

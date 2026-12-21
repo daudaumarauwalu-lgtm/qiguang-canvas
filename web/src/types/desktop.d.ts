@@ -159,9 +159,6 @@ export type DesktopApi = {
     readClipboardFiles?: () => Promise<Array<{ fileName: string; mimeType: string; bytes: Uint8Array }>>;
     readStateJson?: <T = unknown>(name: string) => Promise<T | null>;
     writeStateJson?: (name: string, data: unknown) => Promise<{ ok: boolean; filePath?: string }>;
-    readAssistantState?: <T = unknown>(key: string) => Promise<T | null>;
-    writeAssistantState?: (key: string, value: unknown) => Promise<{ ok: boolean; filePath?: string }>;
-    listAssistantStates?: () => Promise<Array<{ key: string; value: unknown }>>;
     readUserPreferences?: () => Promise<Record<string, string>>;
     writeUserPreferences?: (items: Record<string, string>) => Promise<{ ok: boolean; filePath?: string }>;
     checkAppUpdate: (overrideSettings?: ChannelConfigManifest["updateSettings"]) => Promise<DesktopUpdateCheckResult>;
@@ -179,14 +176,6 @@ export type DesktopApi = {
     }) => Promise<DesktopAgentMcpStatus | null>;
     installAgentSkill: (targetRootDirs?: string[]) => Promise<{ ok: boolean; installedPaths: string[] }>;
     openAgentSkillDir: () => Promise<{ ok: boolean; error?: string }>;
-    readLocalFileForAgent: (filePath: string) => Promise<{
-        ok: boolean;
-        filePath: string;
-        fileName: string;
-        mimeType: string;
-        bytes: number;
-        bufferBase64: string;
-    }>;
     importLocalMediaFileForAgent?: (filePath: string) => Promise<{
         ok: boolean;
         kind: "image" | "video" | "audio";

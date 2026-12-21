@@ -1,12 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { listPromptLibrary, mergePromptLibraryRead, savePromptLibraryOrder, type PromptLibraryItem } from "@/services/api/prompt-library";
-import { PlatformHttpError } from "@/services/api/platform-http-error";
+import { usePromptLibraryStore } from "@/stores/use-prompt-library-store";
 import { useUserStore } from "@/stores/use-user-store";
 
 type Order = { expectedIds: string[]; orderedIds: string[] };
 export function usePromptLibraryOrder(accountId: string, items: PromptLibraryItem[]) {
-    const client = useQueryClient();
     const [draft, setDraft] = useState<Order | null>(null);
     const [busy, setBusy] = useState(false);
     const [message, setMessage] = useState("");
@@ -14,12 +12,11 @@ export function usePromptLibraryOrder(accountId: string, items: PromptLibraryIte
     const operation = useRef<AbortController | null>(null);
     const alive = useRef(true);
     const focus = useRef<{ node: HTMLInputElement | HTMLTextAreaElement; start: number | null; end: number | null } | null>(null);
-    // Equal legacy positions retain server order; browser and DB collations may differ.
-    const confirmed = [...items].sort((a, b) => a.sortOrder - b.sortOrder).map(item => item.id);
+    const confirmed = [...items].sort((a, b) => a.sortOrder - b.sortOrder).map((item) => item.id);
     const orderedIds = draft?.orderedIds ?? confirmed;
     const dirty = Boolean(draft && draft.expectedIds.some((id, index) => id !== draft.orderedIds[index]));
     const members = new Set(confirmed);
-    const stale = Boolean(draft && (draft.expectedIds.length !== confirmed.length || draft.expectedIds.some(id => !members.has(id))));
+    const stale = Boolean(draft && (draft.expectedIds.length !== confirmed.length || draft.expectedIds.some((id) => !members.has(id))));
     const valid = () => alive.current && (accountId === "local" || (useUserStore.getState().user?.id === accountId && useUserStore.getState().sessionStatus === "authenticated"));
     useEffect(() => {
         alive.current = true;
@@ -50,18 +47,17 @@ export function usePromptLibraryOrder(accountId: string, items: PromptLibraryIte
         const controller = new AbortController(); operation.current = controller;
         setBusy(true); setMessage("");
         try {
-            await client.cancelQueries({ queryKey: ["canvas-prompt-library", accountId] });
+            usePromptLibraryStore.getState().cancelFetch("mine", accountId);
             if (!valid() || controller.signal.aborted) return;
             await savePromptLibraryOrder(draft.expectedIds, draft.orderedIds, accountId, controller.signal);
             if (!valid() || controller.signal.aborted) return;
-            // An order acknowledgement owns only order, never title/content/revision.
             const positions = new Map(draft.orderedIds.map((id, index) => [id, index]));
-            client.setQueryData<PromptLibraryItem[]>(["canvas-prompt-library", accountId], previous => previous?.map(item => ({ ...item, sortOrder: positions.get(item.id) ?? item.sortOrder })));
+            usePromptLibraryStore.getState().setItems("mine", accountId, (previous) => previous?.map((item) => ({ ...item, sortOrder: positions.get(item.id) ?? item.sortOrder })));
             setDraft(null); setFailed(false); setMessage("顺序已保存");
         } catch (cause) {
             if (alive.current) {
                 setFailed(true);
-                setMessage(cause instanceof PlatformHttpError ? cause.message : "顺序保存结果待确认，请重试保存或读取最新顺序");
+                setMessage(cause instanceof Error ? cause.message : "顺序保存结果待确认，请重试保存或读取最新顺序");
             }
         } finally { operation.current = null; if (alive.current) setBusy(false); }
     };
@@ -70,17 +66,17 @@ export function usePromptLibraryOrder(accountId: string, items: PromptLibraryIte
         const controller = new AbortController(); operation.current = controller;
         setBusy(true);
         try {
-            await client.cancelQueries({ queryKey: ["canvas-prompt-library", accountId] });
-            const before = client.getQueryData<PromptLibraryItem[]>(["canvas-prompt-library", accountId]) || [];
+            const store = usePromptLibraryStore.getState();
+            store.cancelFetch("mine", accountId);
+            const before = store.getItems("mine", accountId) || [];
             const latest = await listPromptLibrary(controller.signal);
             if (!valid() || controller.signal.aborted) return;
-            const current = client.getQueryData<PromptLibraryItem[]>(["canvas-prompt-library", accountId]) || [];
-            client.setQueryData(["canvas-prompt-library", accountId], mergePromptLibraryRead(before, current, latest));
+            const current = store.getItems("mine", accountId) || [];
+            store.setItems("mine", accountId, mergePromptLibraryRead(before, current, latest));
             setDraft(null); setFailed(false); setMessage("已读取最新顺序，可以重新整理");
         } catch { if (alive.current) setMessage("读取失败，当前顺序已保留，请重试"); }
         finally { operation.current = null; if (alive.current) setBusy(false); }
     };
-    // Persist the drop as one order operation, including when the panel closes.
     useEffect(() => {
         if (dirty && !busy && !failed && !stale) void save();
     }, [draft, dirty, busy, failed, stale]);

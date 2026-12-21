@@ -1,20 +1,13 @@
-import { imageOperationInputError } from "@/lib/canvas/canvas-image-operation";
-import { checkImageMaterialSpecs, imageDataUrlFacts } from "@/lib/canvas/canvas-image-material-specs";
-import { platformGenerationProgress } from "./generation-progress";
-import { prepareReferenceDataUrls } from "./reference-preparation";
+import type { GenerationProgressObservation } from "./generation-progress";
 import axios from "axios";
-import { platformResultPreviews } from "./platform-result-preview";
 
-import i18n from "@/i18n";
 import { resolveModelChannel, resolveModelRequestConfig, resolveModelScript, resolveModelTemplate, type AiConfig } from "@/stores/use-config-store";
 import { runCustomModelTemplate } from "./custom-template-runner";
 import { normalizePluginImages, runModelPlugin } from "./model-plugin";
 import { nanoid } from "nanoid";
-import { imageToDataUrl } from "@/services/image-storage";
 import { outboundReferenceImageToDataUrl, outboundReferenceImageToFile } from "@/lib/outbound-image-slim";
 import type { ReferenceImage } from "@/types/image";
-import { createPlatformGeneration, isPlatformErrorCode, platformErrorMessage, platformImageContentUrl, platformImageTaskResultOrdinal, readPlatformImageTask, resolvePlatformModel, resolvePlatformModelId, type PlatformGenerationResponse } from "./platform";
-import { imagePlatformParameters, selectImageModelParameters, normalizeImageCount, resolveImageGenerationCount } from "@/lib/platform-model-parameters";
+import { normalizeImageCount } from "@/lib/platform-model-parameters";
 import { computeMediaSize, inferMediaRatio, inferMediaScale, normalizeValidImageDimensions } from "@/lib/media-size";
 import { isQiguangOfficialChannel } from "@/lib/qiguang-relay-preset";
 import { scheduleQiguangBalanceRefresh } from "@/stores/use-qiguang-balance-store";
@@ -26,9 +19,7 @@ import {
     runLocalMidjourneyProxyTask,
     shouldUseNativeMidjourneyProxyApi,
 } from "@/lib/midjourney-local";
-import { assertPlatformGenerationIdentity, isClosedPlatformUnrecoverableTask, isConfirmedPlatformSubmissionUnknownRefund, isConfirmedPlatformTaskFailure, isPlatformSubmissionUnknownRefunded, markSubmissionUnknownRefund, platformTaskReviewRequired, throwIfPlatformSubmissionUnknown, withPlatformGenerationIdentity, type PlatformGenerationIdentityOptions } from "./platform-generation-request";
-import { createPlatformTaskObservation, isTransientPlatformTaskQueryError, PLATFORM_IMAGE_OBSERVATION_TIMEOUT_MS, PLATFORM_TASK_READ_TIMEOUT_MS, type PlatformTaskObservationOptions } from "./platform-task-observation";
-import { aiApiUrl, aiHeaders, apiText, delay, readAxiosError, withSystemPrompt } from "./api-client-helpers";
+import { aiApiUrl, aiHeaders, apiText, readAxiosError, withSystemPrompt } from "./api-client-helpers";
 import { requestGeminiImages } from "./image-gemini";
 
 export { requestImageQuestion, type AiTextMessage } from "./text-chat";
@@ -41,13 +32,10 @@ type ImageApiResponse = {
 };
 export type GeneratedImage = { id: string; dataUrl: string; blob?: Blob; resultOrdinal?: number };
 export type ImageGenerationResult = { images: GeneratedImage[]; error?: string; taskId?: string };
-export type RequestOptions = PlatformGenerationIdentityOptions & PlatformTaskObservationOptions & {
-    signal?: AbortSignal; taskId?: string;
-    onPreview?: (images: readonly { url: string; resultOrdinal: number }[], taskId: string) => void;
+export type RequestOptions = {
+    signal?: AbortSignal;
+    onProgress?: (value: GenerationProgressObservation) => void;
     readReferenceImage?: (image: ReferenceImage, signal: AbortSignal) => Promise<string>;
-    resolveReferenceImageSource?: (image: ReferenceImage) => { projectId: string; mediaId: string } | undefined;
-    onReferencePreparationError?: (error: unknown) => void;
-    onQueryRecovery?: (recovering: boolean) => void; onReviewResolved?: () => void | Promise<void>;
 };
 
 const QUALITY_BASE: Record<string, number> = {
@@ -223,19 +211,7 @@ function parseImagePayload(payload: ImageApiResponse) {
 export async function requestGeneration(config: AiConfig, prompt: string, options?: RequestOptions) {
     options?.signal?.throwIfAborted();
     const n = normalizeImageCount(config.count);
-    if (options?.taskId?.trim()) return requestPlatformImages("images/generations", {}, n, options);
     const requestConfig = resolveModelRequestConfig(config, config.model || config.imageModel);
-    if (requestConfig.channelMode === "remote") {
-        const modelId = await resolvePlatformModelId(config, config.model || config.imageModel, "image");
-        if (!modelId) throw new Error("模型目录不可用，请重新选择模型");
-        const platformModel = await resolvePlatformModel(config, config.model || config.imageModel, "image");
-        const parameters = { ...(platformModel ? imagePlatformParameters(platformModel, config) : {}), count: resolveImageGenerationCount(platformModel || undefined, config, true) };
-        return requestPlatformImages("images/generations", {
-            modelId,
-            prompt,
-            parameters,
-        }, parameters.count, options);
-    }
     const selectedModel = config.model || config.imageModel;
     const localMjParams = resolveLocalImageModelParameters(config, selectedModel);
     const effectivePromptText = localMjParams
@@ -402,51 +378,8 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
 export async function requestEdit(config: AiConfig, prompt: string, references: ReferenceImage[], options?: RequestOptions) {
     options?.signal?.throwIfAborted();
     const n = normalizeImageCount(config.count);
-    if (options?.taskId?.trim()) return requestPlatformImages("images/edits", {}, n, options);
     const requestConfig = resolveModelRequestConfig(config, config.model || config.imageModel);
     const requestPrompt = prompt.trim();
-    if (requestConfig.channelMode === "remote") {
-        const modelId = await resolvePlatformModelId(config, config.model || config.imageModel, "image");
-        if (!modelId) throw new Error("模型目录不可用，请重新选择模型");
-        const platformModel = await resolvePlatformModel(config, config.model || config.imageModel, "image");
-        const operation = selectImageModelParameters(platformModel || undefined, config).imageOperation;
-        const operationError = imageOperationInputError(operation, references.length);
-        if (operationError) throw new Error(operationError);
-        let referenceImages: Array<string | { projectId: string; mediaId: string }>;
-        // Freeze identities before any asynchronous work. Replaced local originals have a new storage key.
-        const sources = references.map(image => {
-            const source = options?.resolveReferenceImageSource?.(image);
-            return source ? { ...source } : undefined;
-        });
-        try {
-            referenceImages = await prepareReferenceDataUrls<string | { projectId: string; mediaId: string }>(references.map((image, index) => ({
-                key: image.storageKey,
-                read: signal => sources[index] ? Promise.resolve(sources[index]!) : options?.readReferenceImage ? options.readReferenceImage(image, signal) : imageToDataUrl(image, { ...options, signal }),
-            })), options?.signal, { onProgress: value => options?.onProgress?.({ stage: "preparing", referenceCompleted: value.completed, referenceTotal: value.total, retryingReference: value.retryingIndex }) });
-        } catch (error) {
-            if (!options?.signal?.aborted) options?.onReferencePreparationError?.(error);
-            throw error;
-        }
-        const spec = checkImageMaterialSpecs(selectImageModelParameters(platformModel || undefined, config).referenceImageLimit, referenceImages.map((data, index) => typeof data === "string" ? imageDataUrlFacts(data, references[index]?.name) : { name: references[index]?.name }));
-        if (spec.message) throw new Error(spec.message);
-        const parameters = { ...(platformModel ? imagePlatformParameters(platformModel, config) : {}), count: resolveImageGenerationCount(platformModel || undefined, config, true) };
-        try {
-            return await requestPlatformImages("images/edits", {
-                modelId,
-                prompt: operation ? "" : requestPrompt,
-                ...(sources.some(Boolean) ? { referenceImageSources: referenceImages } : { referenceImages }),
-                parameters,
-            }, parameters.count, options);
-        } catch (error) {
-            // Cloud references are read by the server after the browser preparation.
-            // Observe only definite pre-submission rejections; never retry the POST.
-            const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
-            if (!options?.signal?.aborted && (code === "LIGHT_REFERENCE_UNAVAILABLE" || code === "LIGHT_REFERENCE_INPUT_INVALID")) {
-                try { options?.onReferencePreparationError?.(error); } catch { /* Diagnostics cannot replace the original failure. */ }
-            }
-            throw error;
-        }
-    }
     const selectedModel = config.model || config.imageModel;
     const localMjParams = resolveLocalImageModelParameters(config, selectedModel);
     const effectiveEditPrompt = localMjParams
@@ -781,140 +714,4 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
 function imageGenerationResult(images: GeneratedImage[], error?: string): ImageGenerationResult {
     if (!images.length) throw new Error(error || apiText("noImageReturned"));
     return { images, ...(error ? { error } : {}) };
-}
-
-async function requestPlatformImages(path: "images/generations" | "images/edits", body: Record<string, unknown>, expectedCount: number, options?: RequestOptions): Promise<ImageGenerationResult> {
-    options?.signal?.throwIfAborted();
-    const observation = createPlatformTaskObservation(PLATFORM_IMAGE_OBSERVATION_TIMEOUT_MS, options);
-    // One budget covers the POST receipt and recovery of an already persisted
-    // task. Successful status reads do not replenish it.
-    let recoveryAttempts = 0;
-    const readTask = async (id: string): Promise<PlatformGenerationResponse> => {
-        let recovering = false;
-        try {
-            for (;;) {
-                options?.signal?.throwIfAborted();
-                observation.throwIfExpired(id);
-                try {
-                    return await readPlatformImageTaskOrClear(id, options, Math.min(PLATFORM_TASK_READ_TIMEOUT_MS, observation.remainingMs()));
-                } catch (error) {
-                    options?.signal?.throwIfAborted();
-                    if (isPlatformSubmissionUnknownRefunded(error)) throw error;
-                    if (!isTransientPlatformTaskQueryError(error) || recoveryAttempts >= 2) throw error;
-                    if (!recovering) { recovering = true; options?.onQueryRecovery?.(true); }
-                    const wait = [1000, 3000][recoveryAttempts++];
-                    await delay(Math.min(wait * (0.9 + Math.random() * 0.2), observation.remainingMs()), options?.signal);
-                    observation.throwIfExpired(id);
-                }
-            }
-        } finally {
-            if (recovering) options?.onQueryRecovery?.(false);
-        }
-    };
-    let taskId = options?.taskId?.trim() || "";
-    let lastPreview = "";
-    const publishPreview = (payload: PlatformGenerationResponse) => {
-        if (!taskId || options?.signal?.aborted) return;
-        const images = platformResultPreviews(payload, taskId, "image");
-        const identity = JSON.stringify(images);
-        if (!images.length || identity === lastPreview) return;
-        lastPreview = identity;
-        options?.onPreview?.(images, taskId);
-    };
-    let submittedTaskId = "";
-    if (!taskId) options?.onProgress?.({ stage: "confirming" });
-    let payload = taskId
-        ? await readTask(taskId)
-        : await withPlatformGenerationIdentity(options, async (identity) => {
-              options?.signal?.throwIfAborted();
-              submittedTaskId = identity.requestId;
-              observation.throwIfExpired(submittedTaskId);
-              options?.onProgress?.({ stage: "submitting" });
-              return createPlatformGeneration(path, { ...body, ...identity }, options?.signal, observation.remainingMs());
-          });
-    taskId ||= submittedTaskId || (typeof payload.id === "string" ? payload.id.trim() : "");
-    if (submittedTaskId) assertPlatformGenerationIdentity(payload, submittedTaskId);
-    await throwIfPlatformSubmissionUnknown(payload, taskId, options);
-    const review = platformTaskReviewRequired(payload, taskId);
-    if (review) {
-        if (isClosedPlatformUnrecoverableTask(review, taskId)) await options?.onTaskId?.(undefined);
-        throw review;
-    }
-    publishPreview(payload);
-    await options?.onReviewResolved?.();
-    options?.onProgress?.(platformGenerationProgress(payload));
-    while (taskId && !isTerminalPlatformImage(payload)) {
-        observation.throwIfExpired(taskId);
-        await delay(Math.min(2500, observation.remainingMs()), options?.signal);
-        observation.throwIfExpired(taskId);
-        payload = await readTask(taskId);
-        options?.onProgress?.(platformGenerationProgress(payload));
-        await throwIfPlatformSubmissionUnknown(payload, taskId, options);
-        const review = platformTaskReviewRequired(payload, taskId);
-        if (review) {
-            if (isClosedPlatformUnrecoverableTask(review, taskId)) await options?.onTaskId?.(undefined);
-            throw review;
-        }
-        publishPreview(payload);
-        await options?.onReviewResolved?.();
-    }
-    // Successful results still need local delivery. Only a result-less terminal failure clears here.
-    if (taskId && !payload.data?.some((item) => item?.url || item?.b64_json)) await options?.onTaskId?.(undefined);
-    return { ...platformImages(payload, expectedCount), ...(taskId ? { taskId } : {}) };
-}
-
-async function readPlatformImageTaskOrClear(taskId: string, options?: RequestOptions, timeoutMs?: number) {
-    try {
-        const payload = await readPlatformImageTask(taskId, options?.signal, timeoutMs);
-        assertPlatformGenerationIdentity(payload, taskId);
-        return payload;
-    } catch (error) {
-        if (isConfirmedPlatformTaskFailure(error, taskId) || isConfirmedPlatformSubmissionUnknownRefund(error, taskId)) {
-            if (isConfirmedPlatformSubmissionUnknownRefund(error, taskId)) markSubmissionUnknownRefund(error);
-            await options?.onTaskId?.(undefined);
-            throw error;
-        }
-        if (!isPlatformErrorCode(error, "LIGHT_TASK_GONE")) throw error;
-        await options?.onTaskId?.(undefined);
-        throw Object.assign(new Error(i18n.t("platformMessages.imageTaskGone")), { code: "LIGHT_TASK_GONE", taskId });
-    }
-}
-
-export async function readImageGenerationTaskResult(taskId: string, expectedCount: number, signal?: AbortSignal) {
-    const payload = await readPlatformImageTaskOrClear(taskId, { signal }, 30_000);
-    await throwIfPlatformSubmissionUnknown(payload, taskId);
-    const review = platformTaskReviewRequired(payload, taskId);
-    if (review) throw review;
-    if (!isTerminalPlatformImage(payload)) return null;
-    const result = platformImages(payload, expectedCount);
-    if (!result.images.length) throw Object.assign(new Error(result.error || "图片任务没有可交付结果"), { code: "HISTORY_CONTENT_UNAVAILABLE" });
-    return result;
-}
-
-/** Observe an existing image until its durable receipt, without model lookup or submission. */
-export function waitForPlatformImageTask(taskId: string, signal?: AbortSignal) {
-    if (!taskId.trim()) throw new Error("找不到原图片任务");
-    return requestPlatformImages("images/generations", {}, 1, { taskId, signal });
-}
-
-function isTerminalPlatformImage(payload: PlatformGenerationResponse) {
-    const status = payload.status?.toLowerCase() || "";
-    if (["queued", "pending", "processing", "running"].includes(status)) return false;
-    if (["completed", "succeeded", "success", "failed", "cancelled", "error"].includes(status)) return true;
-    return Boolean(payload.data?.some((item) => item?.url || item?.b64_json));
-}
-
-function platformImages(payload: PlatformGenerationResponse, expectedCount: number) {
-    const images = (payload.data || []).flatMap((item) => {
-        if (item.url) {
-            const resultOrdinal = platformImageTaskResultOrdinal(item.url);
-            return [{ id: nanoid(), dataUrl: /^(?:https?:\/\/|\/api\/v1\/images\/)/i.test(item.url) ? platformImageContentUrl(item.url) : item.url, ...(resultOrdinal === undefined ? {} : { resultOrdinal }) }];
-        }
-        if (item.b64_json) return [{ id: nanoid(), dataUrl: `data:image/png;base64,${item.b64_json}` }];
-        return [];
-    });
-    const backendError = payload.error ? platformErrorMessage(payload, apiText("requestFailed")) : "";
-    const stableSparseTaskResults = images.length > 0 && images.every((image) => image.resultOrdinal !== undefined);
-    const error = backendError || (!stableSparseTaskResults && images.length < expectedCount ? apiText("noImageReturned") : "");
-    return imageGenerationResult(images, error);
 }

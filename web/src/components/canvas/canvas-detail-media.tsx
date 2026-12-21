@@ -7,7 +7,8 @@ import { useCanvasMediaPreview } from "./use-canvas-media-preview";
 import { pauseOtherCanvasMedia } from "./canvas-preview-policy";
 
 export function detailMediaIdentity(node: CanvasNodeData) {
-    return `${node.id}:${node.metadata?.storageKey || node.metadata?.content}:${node.metadata?.generationHistoryRecordId || ""}`;
+    const stableMediaKey = node.metadata?.generationHistoryRecordId || node.metadata?.storageKey || node.metadata?.content || "";
+    return `${node.id}:${stableMediaKey}`;
 }
 
 // Only the current target and outgoing frame are mounted. Preview visibility is

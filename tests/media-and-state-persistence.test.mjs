@@ -11,11 +11,9 @@ const esbuild = require(path.resolve("plugins/canvas/registry/node_modules/esbui
 const {
     createMediaRepository,
     handleMediaProtocolRequest,
-    readAssistantState,
+    readSavedProjectsFromDirAsync,
     readStateJson,
-    writeAssistantState,
     writeStateJson,
-    listAssistantStates,
 } = require(path.resolve("electron/config-storage.cjs"));
 
 // Valid 1x1 transparent PNG (ends with proper IEND chunk)
@@ -114,7 +112,6 @@ async function bundleDesktopMediaAdapters() {
         alias: {
             "@": path.resolve("web/src"),
             "#canvas-database-scope": path.resolve("web/src/lib/canvas-database-scope.ts"),
-            "#platform-api-url": path.resolve("web/src/services/api/platform-api-url.ts"),
         },
         define: {
             __APP_VERSION__: '"v1.0.0"',
@@ -266,14 +263,16 @@ test("media repository 原子写入、分块写入、索引自愈与 HTTP Range 
         assert.equal(fs.existsSync(putRes.filePath), false);
         assert.equal(repoReopened.statMedia("image:test-png-1").exists, false);
 
-        // 6. State JSON & Assistant state helpers
+        // 6. State JSON & async project backup listing helpers
         const stateDir = path.join(tmpRoot, "state");
-        const assistantDir = path.join(tmpRoot, "assistant");
+        const projectsDir = path.join(tmpRoot, "projects");
+        fs.mkdirSync(projectsDir, { recursive: true });
+        fs.writeFileSync(path.join(projectsDir, "p1.json"), JSON.stringify({ id: "p1", title: "画布1", updatedAt: "2026-12-20T00:00:00Z", nodes: [], connections: [] }));
+        fs.writeFileSync(path.join(projectsDir, "p2.json"), JSON.stringify({ id: "p2", title: "画布2", updatedAt: "2026-12-21T00:00:00Z", nodes: [], connections: [] }));
         await writeStateJson(stateDir, "prompt-library", { schemaVersion: 1, items: [{ id: "p1", title: "词1" }] });
         assert.deepEqual(readStateJson(stateDir, "prompt-library"), { schemaVersion: 1, items: [{ id: "p1", title: "词1" }] });
-        await writeAssistantState(assistantDir, '["local","proj-1"]', { activeId: "t1", threads: [] });
-        assert.deepEqual(readAssistantState(assistantDir, '["local","proj-1"]'), { activeId: "t1", threads: [] });
-        assert.equal(listAssistantStates(assistantDir).length, 1);
+        const asyncProjects = await readSavedProjectsFromDirAsync(projectsDir);
+        assert.deepEqual(asyncProjects.map((p) => p.id), ["p2", "p1"]);
     } finally {
         fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

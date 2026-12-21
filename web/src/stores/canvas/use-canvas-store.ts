@@ -1,7 +1,4 @@
 import { cloudWorkspaceOwner } from "#canvas-database-scope";
-import { beginCanvasSaveTiming, timeCanvasSave } from "@/services/canvas-save-timing";
-import { recordCanvasProjectEdits } from "@/services/canvas-edit-clock";
-import type { CanvasEditStamp } from "@/lib/canvas/canvas-edit-order";
 import { create } from "zustand";
 import { persist, type PersistStorage, type StateStorage, type StorageValue } from "zustand/middleware";
 
@@ -18,7 +15,6 @@ import { confirmLocalCanvasPersistenceSaved } from "@/services/canvas-page-persi
 
 export type CanvasProject = {
     sharedText?: { version: 1; state: string };
-    editOrder?: import("@/lib/canvas/canvas-edit-order").CanvasEditOrder;
     id: string;
     title: string;
     createdAt: string;
@@ -50,13 +46,11 @@ type CanvasStore = {
     createProject: (title?: string) => string;
     importProject: (project: Partial<CanvasProject>, options?: CanvasImportProjectOptions) => string;
     openProject: (id: string) => CanvasProject | null;
-    renameProject: (id: string, title: string, inputStamp?: CanvasEditStamp) => void;
+    renameProject: (id: string, title: string) => void;
     renameProjectLocal: (id: string, title: string, updatedAt?: string) => void;
     deleteProjects: (ids: string[]) => void;
     replaceProjects: (projects: CanvasProject[], deletedProjects?: CanvasDeletedProject[]) => void;
-    updateProject: (id: string, patch: CanvasProjectUpdatePatch, inputStamps?: Record<string, CanvasEditStamp>) => void;
-    acceptProjectCloudFields: (id: string, patch: CanvasProjectUpdatePatch & { title?: string }, stamps: Record<string, CanvasEditStamp>) => void;
-    updateProjectCloudSummary: (id: string, cloud: CanvasCloudSummary) => void;
+    updateProject: (id: string, patch: CanvasProjectUpdatePatch) => void;
 };
 
 const initialViewport: ViewportTransform = { x: 0, y: 0, k: 1 };
@@ -120,30 +114,9 @@ type StorageLockManager = { request<T>(name: string, callback: () => Promise<T>)
 type EnumerableStateStorage = StateStorage;
 
 type CanvasStorageOperation = "store" | "lookup" | "open_check";
-export type CanvasStorageObservation = { stage: `${CanvasStorageOperation}_${"read" | "parse" | "lock_wait" | "lock_hold"}`; durationMs: number };
-const storageObservers = new Set<(sample: CanvasStorageObservation) => void>();
-const noObservation = () => {};
 
-/** Short-lived open diagnostics. No document data, React state or storage writes. */
-export function observeCanvasStorage(listener: (sample: CanvasStorageObservation) => void) {
-    storageObservers.add(listener);
-    return () => { storageObservers.delete(listener); };
-}
-
-function beginStorageObservation(stage: CanvasStorageObservation["stage"]) {
-    if (!storageObservers.size) return noObservation;
-    const listeners = [...storageObservers], started = performance.now();
-    return () => {
-        const sample = { stage, durationMs: Math.max(0, performance.now() - started) };
-        for (const listener of listeners) {
-            if (storageObservers.has(listener)) try { listener(sample); } catch { /* Diagnostics never affect persistence. */ }
-        }
-    };
-}
-
-async function readCanvasStorageRaw(storage: StateStorage, name: string, operation: CanvasStorageOperation = "store") {
-    const finish = beginStorageObservation(`${operation}_read`);
-    try { return await storage.getItem(name); } finally { finish(); }
+async function readCanvasStorageRaw(storage: StateStorage, name: string, _operation: CanvasStorageOperation = "store") {
+    return storage.getItem(name);
 }
 
 async function readCanvasStorage(
@@ -153,61 +126,56 @@ async function readCanvasStorage(
     options?: { onlyProjectIds?: Iterable<string>; onLegacy?: () => void },
 ): Promise<(StorageValue<CanvasStore> & SnapshotMetadata) | null> {
     const raw = await readCanvasStorageRaw(storage, name, operation);
-    const finish = beginStorageObservation(`${operation}_parse`);
-    try {
-        if (raw === null) return null;
-        const parsed = JSON.parse(raw) as StorageValue<CanvasStore> & { state: Partial<PersistedCanvasState> };
-        if (!parsed || typeof parsed !== "object" || (parsed.version !== 0 && parsed.version !== CANVAS_PERSISTENCE_VERSION)) throw new Error("画布本机数据版本不受支持");
-        if (!parsed.state || !Array.isArray(parsed.state.deletedProjects)) throw new Error("画布本机数据已损坏");
-        const isV2 = parsed.state.storageLayout === CANVAS_PER_PROJECT_LAYOUT && Array.isArray(parsed.state.projectIds);
-        if (!isV2) {
-            return readCanvasStorageValue(raw, options?.onLegacy);
-        }
-        const allIds = parsed.state.projectIds!.filter((id): id is string => typeof id === "string" && id.length > 0);
-        const filterSet = options?.onlyProjectIds ? new Set(options.onlyProjectIds) : null;
-        const idsToLoad = filterSet ? allIds.filter((id) => filterSet.has(id)) : allIds;
-        const rawProjectEntries = idsToLoad.length
-            ? await Promise.all(idsToLoad.map((id) => storage.getItem(canvasProjectStorageKey(name, id))))
-            : [];
-        const projects: CanvasProject[] = [];
-        const retained: ProtectedDraft[] = [];
-        for (let i = 0; i < idsToLoad.length; i += 1) {
-            const rawItem = rawProjectEntries[i];
-            if (rawItem === null || rawItem === undefined) continue;
-            try {
-                const candidate = JSON.parse(rawItem) as CanvasProject;
-                if (!candidate || typeof candidate.id !== "string" || !Array.isArray(candidate.nodes) || !Array.isArray(candidate.connections)) {
-                    retained.push({ key: "projects", index: i, raw: candidate });
-                    continue;
-                }
-                projects.push(sanitizeCanvasProject(candidate));
-            } catch {
-                retained.push({ key: "projects", index: i, raw: null });
-            }
-        }
-        const deletedProjects = parsed.state.deletedProjects.filter((deleted, index) => {
-            if (deleted && typeof deleted.id === "string" && typeof deleted.deletedAt === "string") return true;
-            retained.push({ key: "deletedProjects", index, raw: deleted });
-            return false;
-        });
-        if (parsed.state.recoveryCopies !== undefined && !Array.isArray(parsed.state.recoveryCopies)) throw new Error("本机待恢复内容暂时无法读取，请保留浏览器数据");
-        const recoveryCopies = parsed.state.recoveryCopies?.filter((copy, index) => {
-            if (copy && typeof copy.id === "string" && typeof copy.savedAt === "string" && copy.project && typeof copy.project.id === "string" && Array.isArray(copy.project.nodes) && Array.isArray(copy.project.connections) && Array.isArray(copy.project.chatSessions)) return true;
-            retained.push({ key: "recoveryCopies", index, raw: copy });
-            return false;
-        });
-        const projectVersions = normalizeProjectVersions(parsed.state.projectVersions, projects, deletedProjects, allIds);
-        return {
-            ...parsed,
-            [perProjectLayout]: true,
-            [perProjectOrder]: allIds,
-            ...(retained.length ? { [protectedDrafts]: retained } : {}),
-            version: CANVAS_PERSISTENCE_VERSION,
-            state: { ...parsed.state, projects, deletedProjects, recoveryCopies, projectVersions } as CanvasStore,
-        };
-    } finally {
-        finish();
+    if (raw === null) return null;
+    const parsed = JSON.parse(raw) as StorageValue<CanvasStore> & { state: Partial<PersistedCanvasState> };
+    if (!parsed || typeof parsed !== "object" || (parsed.version !== 0 && parsed.version !== CANVAS_PERSISTENCE_VERSION)) throw new Error("画布本机数据版本不受支持");
+    if (!parsed.state || !Array.isArray(parsed.state.deletedProjects)) throw new Error("画布本机数据已损坏");
+    const isV2 = parsed.state.storageLayout === CANVAS_PER_PROJECT_LAYOUT && Array.isArray(parsed.state.projectIds);
+    if (!isV2) {
+        return readCanvasStorageValue(raw, options?.onLegacy);
     }
+    const allIds = parsed.state.projectIds!.filter((id): id is string => typeof id === "string" && id.length > 0);
+    const filterSet = options?.onlyProjectIds ? new Set(options.onlyProjectIds) : null;
+    const idsToLoad = filterSet ? allIds.filter((id) => filterSet.has(id)) : allIds;
+    const rawProjectEntries = idsToLoad.length
+        ? await Promise.all(idsToLoad.map((id) => storage.getItem(canvasProjectStorageKey(name, id))))
+        : [];
+    const projects: CanvasProject[] = [];
+    const retained: ProtectedDraft[] = [];
+    for (let i = 0; i < idsToLoad.length; i += 1) {
+        const rawItem = rawProjectEntries[i];
+        if (rawItem === null || rawItem === undefined) continue;
+        try {
+            const candidate = JSON.parse(rawItem) as CanvasProject;
+            if (!candidate || typeof candidate.id !== "string" || !Array.isArray(candidate.nodes) || !Array.isArray(candidate.connections)) {
+                retained.push({ key: "projects", index: i, raw: candidate });
+                continue;
+            }
+            projects.push(sanitizeCanvasProject(candidate));
+        } catch {
+            retained.push({ key: "projects", index: i, raw: null });
+        }
+    }
+    const deletedProjects = parsed.state.deletedProjects.filter((deleted, index) => {
+        if (deleted && typeof deleted.id === "string" && typeof deleted.deletedAt === "string") return true;
+        retained.push({ key: "deletedProjects", index, raw: deleted });
+        return false;
+    });
+    if (parsed.state.recoveryCopies !== undefined && !Array.isArray(parsed.state.recoveryCopies)) throw new Error("本机待恢复内容暂时无法读取，请保留浏览器数据");
+    const recoveryCopies = parsed.state.recoveryCopies?.filter((copy, index) => {
+        if (copy && typeof copy.id === "string" && typeof copy.savedAt === "string" && copy.project && typeof copy.project.id === "string" && Array.isArray(copy.project.nodes) && Array.isArray(copy.project.connections) && Array.isArray(copy.project.chatSessions)) return true;
+        retained.push({ key: "recoveryCopies", index, raw: copy });
+        return false;
+    });
+    const projectVersions = normalizeProjectVersions(parsed.state.projectVersions, projects, deletedProjects, allIds);
+    return {
+        ...parsed,
+        [perProjectLayout]: true,
+        [perProjectOrder]: allIds,
+        ...(retained.length ? { [protectedDrafts]: retained } : {}),
+        version: CANVAS_PERSISTENCE_VERSION,
+        state: { ...parsed.state, projects, deletedProjects, recoveryCopies, projectVersions } as CanvasStore,
+    };
 }
 
 async function writeCanvasPerProjectStorage(
@@ -301,7 +269,6 @@ export const useCanvasLocalSaveStatus = create<CanvasLocalSaveStatus>()(() => ({
 export const useCanvasLocalReadStatus = create<{ status: "pending" | "ready" | "error"; protectedCount?: number; protectedKinds?: string; failure?: string }>()(() => ({ status: "pending" }));
 let updateCanvasHydrated: (hydrated: boolean) => void = () => undefined;
 let restoreCanvasConflictProject: (project: CanvasProject) => void = () => undefined;
-let replaceCanvasCloudProjectInMemory: (project: CanvasProject) => void = () => undefined;
 let readCanvasProjectsInMemory: () => CanvasProject[] = () => [];
 
 export function createCanvasStorePersistenceOwner(storage: EnumerableStateStorage, locks?: StorageLockManager) {
@@ -359,8 +326,7 @@ export function createCanvasStorePersistenceOwner(storage: EnumerableStateStorag
         if (!visit && (!queuedValue || (pendingProjects.size === 0 && pendingDeletions.size === 0))) {
             return writes.then(() => ({ conflictedProjectIds: [] }));
         }
-        const storageName = queuedName;
-        const queued = beginCanvasSaveTiming(projectId, "local-queue");
+    const storageName = queuedName;
         let settled = false;
         let batchIds: string[] = [];
         const settleCommit = (result: { committedVersions: Map<string, { previous: number | undefined; next: number }>; conflicts: CanvasMutationConflict[] }) => {
@@ -401,7 +367,6 @@ export function createCanvasStorePersistenceOwner(storage: EnumerableStateStorag
         };
         let visitFailure: { error: unknown } | undefined;
         const write = writes.then(() => {
-            queued();
             // Multiple callers can wait on the same local writer (autosave,
             // Ctrl+S and task identity). Select what is still pending when our
             // turn starts: replaying the earlier captured batch writes the whole
@@ -416,12 +381,9 @@ export function createCanvasStorePersistenceOwner(storage: EnumerableStateStorag
             const nextValue = queuedValue;
             rebaseMutationBatch(pendingProjects, expectedVersions);
             rebaseMutationBatch(pendingDeletions, expectedVersions);
-            const locked = beginCanvasSaveTiming(projectId, "local-lock");
             return withStorageLock(locks, async () => {
-                locked();
                 // The canonical snapshot belongs to this lock only. No cache or second writer.
                 const result = nextValue && (pendingProjects.size || pendingDeletions.size) ? await commitCanvasMutationBatch({
-                    timingProjectId: projectId,
                     storage,
                     storageName,
                     nextValue,
@@ -433,7 +395,7 @@ export function createCanvasStorePersistenceOwner(storage: EnumerableStateStorag
                 }) : {
                     committedVersions: new Map<string, { previous: number | undefined; next: number }>(),
                     conflicts: [] as CanvasMutationConflict[],
-                    state: (await timeCanvasSave(projectId, "canonical-read", () => readCanvasStorage(storage, storageName, "store", projectId ? { onlyProjectIds: [projectId] } : undefined)))?.state as PersistedCanvasState | undefined,
+                    state: (await readCanvasStorage(storage, storageName, "store", projectId ? { onlyProjectIds: [projectId] } : undefined))?.state as PersistedCanvasState | undefined,
                 };
                 if (visit) {
                     settleCommit(result);
@@ -580,114 +542,18 @@ export function createCanvasStorePersistenceOwner(storage: EnumerableStateStorag
             if (!locks) throw new CanvasLocalSaveConflictError([projectId]);
             let submitted!: T;
             try {
-                await timeCanvasSave(projectId, "local-save", () => flush(projectId, async (state, conflicts) => {
+                await flush(projectId, async (state, conflicts) => {
                     const project = state?.projects.find(item => item.id === projectId);
                     if (!project || activeConflicts.has(projectId) || conflicts.some(item => item.projectId === projectId))
                         throw new CanvasLocalSaveConflictError([projectId]);
-                    submitted = await timeCanvasSave(projectId, "canonical-submit", () => submit({ project, version: state?.projectVersions[projectId] ?? 0 }));
-                }));
+                    submitted = await submit({ project, version: state?.projectVersions[projectId] ?? 0 });
+                });
                 return submitted;
             } finally {
                 if (hasPendingMutations()) schedule(0);
             }
         },
         expectedVersion: (projectId: string) => expectedVersions.get(projectId),
-        async acceptCloudProject(input: {
-            localProjectId: string;
-            expectedUserId: string;
-            expectedCloudProjectId: string;
-            expectedRevision?: string;
-            expectedContent?: Pick<CanvasProject, "title" | "nodes" | "connections" | "backgroundMode" | "showImageInfo">;
-            /** Exact source covered by this save receipt (current or archived). */
-            confirmedContent?: Pick<CanvasProject, "title" | "nodes" | "connections" | "backgroundMode" | "showImageInfo">;
-            source: Pick<CanvasProject, "title" | "nodes" | "connections" | "backgroundMode" | "showImageInfo" | "viewport" | "recentEditedNodeIds" | "editOrder">;
-            cloud: CanvasCloudSummary;
-            isIdentityCurrent: () => boolean;
-            onCanonicalPersisted?: () => void;
-            finalizeCloudAdoption?: () => Promise<void>;
-        }) {
-            if (!locks) throw Object.assign(new Error("当前浏览器无法安全接纳云端新版本"), { code: "CANVAS_CLOUD_REFRESH_PROTECTION_UNAVAILABLE" });
-            return withStorageLock(locks, async () => {
-                const latestValue = await readCanvasStorage(storage, CANVAS_STORE_KEY);
-                const state = latestValue?.state as PersistedCanvasState | undefined;
-                const current = state?.projects.find((project) => project.id === input.localProjectId);
-                if (!latestValue || !state || !current || current.cloud?.userId !== input.expectedUserId || current.cloud.cloudProjectId !== input.expectedCloudProjectId
-                    || (input.expectedRevision !== undefined && current.cloud.revision !== input.expectedRevision)
-                    || (input.expectedContent && !(["title", "nodes", "connections", "backgroundMode", "showImageInfo"] as const)
-                        .every(key => samePersistedValue(current[key], input.expectedContent![key])))) {
-                    throw Object.assign(new Error("本机画布在接纳云端版本前已变化，原内容未覆盖"), { code: "CANVAS_CLOUD_REFRESH_LOCAL_CHANGED" });
-                }
-                if (!input.isIdentityCurrent()) throw Object.assign(new Error("登录账号已变化，原内容未覆盖"), { code: "CANVAS_CLOUD_RESTORE_SESSION_CHANGED" });
-
-                const actualVersion = state.projectVersions[input.localProjectId] ?? 0;
-                if (!input.isIdentityCurrent()) throw Object.assign(new Error("登录账号已变化，原内容未覆盖"), { code: "CANVAS_CLOUD_RESTORE_SESSION_CHANGED" });
-                const replacement = sanitizeCanvasProject<CanvasProject>({
-                    ...current,
-                    ...structuredClone(input.source),
-                    id: current.id,
-                    createdAt: current.createdAt,
-                    updatedAt: new Date().toISOString(),
-                    cloud: structuredClone(input.cloud),
-                });
-                const nextState: PersistedCanvasState = {
-                    ...state,
-                    projects: state.projects.map((project) => project.id === current.id ? replacement : project),
-                    deletedProjects: state.deletedProjects,
-                    projectVersions: { ...state.projectVersions, [current.id]: actualVersion + 1 },
-                };
-                // Explicitly loading the cloud must not destroy a conflicted or
-                // unconfirmed local body. Recovery is not an upload candidate.
-                const local = readCanvasProjectsInMemory().find(project => project.id === current.id) || current;
-                const sourceConfirmed = input.confirmedContent && (["title", "nodes", "connections", "backgroundMode", "showImageInfo"] as const)
-                    .every(key => samePersistedValue(local[key], input.confirmedContent![key]));
-                const localAlreadyAccepted = (["title", "nodes", "connections", "backgroundMode", "showImageInfo", "editOrder",
-                    "chatSessions", "activeChatId", "viewport", "recentEditedNodeIds"] as const)
-                    .every(key => samePersistedValue(local[key], replacement[key]));
-                if (!sourceConfirmed && !localAlreadyAccepted && (activeConflicts.has(current.id) || projectMutations.has(current.id) || local.cloud?.state === "conflict"
-                    || (["pending", "syncing", "blocked"].includes(local.cloud?.state || "")
-                        && (!samePersistedValue(local.nodes, replacement.nodes) || !samePersistedValue(local.connections, replacement.connections) || local.title !== replacement.title)))) {
-                    nextState.recoveryCopies = await retainRecoveryCopy(state.recoveryCopies, {
-                        id: `${recoveryOwnerId}:${current.id}:cloud`, savedAt: new Date().toISOString(), reason: "cloud-conflict", project: local,
-                    });
-                }
-                if (actualVersion !== (expectedVersions.get(current.id) ?? 0)
-                    && (current.title !== replacement.title || !samePersistedValue(current.nodes, replacement.nodes) || !samePersistedValue(current.connections, replacement.connections))) {
-                    nextState.recoveryCopies = await retainRecoveryCopy(nextState.recoveryCopies, {
-                        id: `${recoveryOwnerId}:${current.id}:canonical`, savedAt: new Date().toISOString(), reason: "cloud-conflict", project: current,
-                    });
-                }
-                // Retirement hashing yields; recheck session before committing adoption.
-                if (!input.isIdentityCurrent()) throw Object.assign(new Error("登录账号已变化，原内容未覆盖"), { code: "CANVAS_CLOUD_RESTORE_SESSION_CHANGED" });
-                const nextOrder = latestValue[perProjectOrder] || nextState.projects.map((p) => p.id);
-                const upserts = latestValue[perProjectLayout]
-                    ? new Map([[replacement.id, replacement]])
-                    : new Map(nextState.projects.map((p) => [p.id, p]));
-                await writeCanvasPerProjectStorage(
-                    storage,
-                    CANVAS_STORE_KEY,
-                    { order: nextOrder, deletedProjects: nextState.deletedProjects, projectVersions: nextState.projectVersions, recoveryCopies: nextState.recoveryCopies },
-                    upserts,
-                    [],
-                    latestValue,
-                );
-                if (nextState.recoveryCopies !== state.recoveryCopies) notifyCanvasRecoveryCopiesChanged();
-                input.onCanonicalPersisted?.();
-                let finalizationError: unknown;
-                try {
-                    await input.finalizeCloudAdoption?.();
-                } catch (error) {
-                    finalizationError = error;
-                }
-                projectMutations.delete(current.id);
-                deletedProjectMutations.delete(current.id);
-                expectedVersions.set(current.id, actualVersion + 1);
-                activeConflicts.delete(current.id);
-                clearCanvasConflict(current.id);
-                replaceCanvasCloudProjectInMemory(replacement);
-                if (finalizationError) throw finalizationError;
-                return replacement;
-            });
-        },
     };
     return owner;
 }
@@ -750,7 +616,6 @@ function normalizeProjectVersions(value: unknown, projects: CanvasProject[], del
 }
 
 async function commitCanvasMutationBatch(input: {
-    timingProjectId?: string;
     storage: EnumerableStateStorage;
     storageName: string;
     nextValue: StorageValue<CanvasStore>;
@@ -761,10 +626,7 @@ async function commitCanvasMutationBatch(input: {
     recoveryOwnerId: string;
 }) {
     const touchedIds = new Set([...input.pendingProjects.keys(), ...input.pendingDeletions.keys()]);
-    const latestValue = await timeCanvasSave(input.timingProjectId, "local-read", () =>
-        readCanvasStorage(input.storage, input.storageName, "store", { onlyProjectIds: touchedIds }),
-    );
-    const mergedTiming = beginCanvasSaveTiming(input.timingProjectId, "local-merge");
+    const latestValue = await readCanvasStorage(input.storage, input.storageName, "store", { onlyProjectIds: touchedIds });
     const latest = latestValue?.state as PersistedCanvasState | undefined;
     const isAlreadyV2 = latestValue?.[perProjectLayout] === true;
     const projects = new Map((latest?.projects || []).map((project) => [project.id, project]));
@@ -874,7 +736,6 @@ async function commitCanvasMutationBatch(input: {
             savedAt: new Date().toISOString(), reason: conflict.reason, project: conflict.project,
         });
     }
-    mergedTiming("completed", { sources: input.pendingProjects.size + input.pendingDeletions.size });
     let state = latest;
     if (canonicalChanged || recoveryCopies !== latest?.recoveryCopies) {
         state = {
@@ -884,19 +745,15 @@ async function commitCanvasMutationBatch(input: {
             ...(recoveryCopies ? { recoveryCopies } : {}),
         };
         const projectsToPersist = isAlreadyV2 ? touchedUpserts : new Map(state.projects.map((project) => [project.id, project]));
-        const serializedTiming = beginCanvasSaveTiming(input.timingProjectId, "local-serialize");
         try {
-            const bytes = await timeCanvasSave(input.timingProjectId, "local-write", () =>
-                writeCanvasPerProjectStorage(
-                    input.storage,
-                    input.storageName,
-                    { order, deletedProjects: state!.deletedProjects, projectVersions, recoveryCopies },
-                    projectsToPersist,
-                    touchedDeletionIds,
-                    latestValue,
-                ),
+            await writeCanvasPerProjectStorage(
+                input.storage,
+                input.storageName,
+                { order, deletedProjects: state!.deletedProjects, projectVersions, recoveryCopies },
+                projectsToPersist,
+                touchedDeletionIds,
+                latestValue,
             );
-            serializedTiming("completed", { bytes });
             confirmLocalCanvasPersistenceSaved([...input.pendingProjects.keys(), ...input.pendingDeletions.keys()]);
             if (recoveryCopies !== latest?.recoveryCopies) notifyCanvasRecoveryCopiesChanged();
             if (typeof window !== "undefined" && window.desktopApi?.isDesktop) {
@@ -1039,14 +896,9 @@ function removeFromOrder(order: string[], id: string) {
     if (index >= 0) order.splice(index, 1);
 }
 
-function withStorageLock<T>(locks: StorageLockManager | undefined, operation: () => Promise<T>, kind: CanvasStorageOperation = "store") {
+function withStorageLock<T>(locks: StorageLockManager | undefined, operation: () => Promise<T>, _kind: CanvasStorageOperation = "store") {
     if (!locks) return operation();
-    const waited = beginStorageObservation(`${kind}_lock_wait`);
-    return locks.request(CANVAS_STORE_LOCK_KEY, async () => {
-        waited();
-        const held = beginStorageObservation(`${kind}_lock_hold`);
-        try { return await operation(); } finally { held(); }
-    });
+    return locks.request(CANVAS_STORE_LOCK_KEY, operation);
 }
 
 function clearCommittedMutations<T>(current: Map<string, T>, committed: Map<string, T>) {
@@ -1063,19 +915,15 @@ export function retryCanvasLocalSave() {
 }
 
 export async function flushCanvasLocalSave(projectId?: string) {
-    const endTiming = beginCanvasSaveTiming(projectId, "local-save");
-    try {
-        const result = await canvasPersistence.flushNow(projectId);
-        const conflicts = useCanvasLocalSaveStatus.getState().conflicts;
-        const activeProjectIds = projectId
-            ? conflicts[projectId]
-                ? [projectId]
-                : []
-            : Object.values(conflicts).map((conflict) => conflict.projectId);
-        const conflictProjectIds = [...new Set([...result.conflictedProjectIds, ...activeProjectIds])];
-        if (conflictProjectIds.length > 0) throw new CanvasLocalSaveConflictError(conflictProjectIds);
-        endTiming();
-    } catch (error) { endTiming("failed"); throw error; }
+    const result = await canvasPersistence.flushNow(projectId);
+    const conflicts = useCanvasLocalSaveStatus.getState().conflicts;
+    const activeProjectIds = projectId
+        ? conflicts[projectId]
+            ? [projectId]
+            : []
+        : Object.values(conflicts).map((conflict) => conflict.projectId);
+    const conflictProjectIds = [...new Set([...result.conflictedProjectIds, ...activeProjectIds])];
+    if (conflictProjectIds.length > 0) throw new CanvasLocalSaveConflictError(conflictProjectIds);
 }
 
 export function hasPendingCanvasDocumentSave(projectId: string) {
@@ -1289,7 +1137,6 @@ const canvasStoreStateCreator = persist<CanvasStore>(
         importProject: (source, options = {}) => {
             const now = new Date().toISOString();
             const project = sanitizeCanvasProject<CanvasProject>({
-                ...(source.editOrder ? { editOrder: structuredClone(source.editOrder) } : {}),
                 ...(source.sharedText ? { sharedText: { ...source.sharedText } } : {}),
                 id: nanoid(),
                 title: source.title || i18n.t("canvas.project.imported"),
@@ -1312,17 +1159,15 @@ const canvasStoreStateCreator = persist<CanvasStore>(
         openProject: (id) => {
             return get().projects.find((item) => item.id === id) || null;
         },
-        renameProject: (id, title, inputStamp) =>
+        renameProject: (id, title) =>
             set((state) => {
                 const project = state.projects.find((item) => item.id === id);
                 if (!project) return state;
                 const nextTitle = title.trim() || project.title;
                 if (nextTitle === project.title) return state;
                 const updatedAt = new Date().toISOString();
-                const candidate = { ...project, title: nextTitle, updatedAt };
-                const editOrder = recordCanvasProjectEdits(project, candidate, inputStamp ? { name: inputStamp } : undefined);
-                const nextProject = { ...candidate, editOrder };
-                canvasPersistence.patchProject(id, { title: candidate.title, updatedAt, editOrder }, nextProject, true);
+                const nextProject = { ...project, title: nextTitle, updatedAt };
+                canvasPersistence.patchProject(id, { title: nextProject.title, updatedAt }, nextProject, true);
                 return { projects: state.projects.map((item) => (item.id === id ? nextProject : item)) };
             }),
         renameProjectLocal: (id, title, updatedAt = new Date().toISOString()) =>
@@ -1361,7 +1206,7 @@ const canvasStoreStateCreator = persist<CanvasStore>(
                 state.deletedProjects.filter((deleted) => !nextDeletedIds.has(deleted.id)).forEach((deleted) => canvasPersistence.removeDeletion(deleted));
                 return { projects: nextProjects, deletedProjects };
             }),
-        updateProject: (id, patch, inputStamps) =>
+        updateProject: (id, patch) =>
             set((state) => {
                 const project = state.projects.find((item) => item.id === id);
                 if (!project) return state;
@@ -1372,46 +1217,13 @@ const canvasStoreStateCreator = persist<CanvasStore>(
                 const updatedAt = new Date().toISOString();
                 const persistedPatch = { updatedAt } as PersistedProjectPatch;
                 changedKeys.forEach((key) => Object.assign(persistedPatch, { [key]: candidate[key] }));
-                const editOrder = recordCanvasProjectEdits(project, candidate, inputStamps);
-                persistedPatch.editOrder = editOrder;
-                const nextProject = { ...candidate, updatedAt, editOrder };
+                const nextProject = { ...candidate, updatedAt };
                 canvasPersistence.patchProject(
                     id,
                     persistedPatch,
                     nextProject,
                     changedKeys.some((key) => key !== "viewport"),
                 );
-                return { projects: state.projects.map((item) => (item.id === id ? nextProject : item)) };
-            }),
-        acceptProjectCloudFields: (id, patch, stamps) => set(state => {
-            const project = state.projects.find(item => item.id === id);
-            if (!project) return state;
-            const editOrder = { version: 1 as const, fields: { ...project.editOrder?.fields, ...stamps } };
-            const next = sanitizeCanvasProject({ ...project, ...patch, editOrder });
-            // A receipt may reconstruct equal arrays; it is not a fresh edit.
-            if (samePersistedValue(project, next)) return state;
-            // The server has already accepted these fields. Persist through the
-            // existing owner without inventing an edit or a second upload queue.
-            canvasPersistence.patchProject(id, { ...patch, editOrder }, next, false);
-            return { projects: state.projects.map(item => item.id === id ? next : item) };
-        }),
-        updateProjectCloudSummary: (id, cloud) =>
-            set((state) => {
-                const project = state.projects.find((item) => item.id === id);
-                if (!project || project.cloud === cloud) return state;
-                const keys = Object.keys({ ...project.cloud, ...cloud }) as (keyof CanvasCloudSummary)[];
-                if (project.cloud && keys.every(key => project.cloud?.[key] === cloud[key])) return state;
-                const nextProject = { ...project, cloud };
-                // Progress labels are a view of the durable sync ledger. Rewriting
-                // the whole canvas library for pending -> syncing -> synced can
-                // block real edits behind unrelated background recovery. Binding,
-                // revision, media counts and error transitions still persist here;
-                // startup proves the exact body against the ledger, never a label.
-                const progressOnly = project.cloud
-                    && ["synced", "pending", "syncing"].includes(project.cloud.state)
-                    && ["synced", "pending", "syncing"].includes(cloud.state)
-                    && keys.every(key => key === "state" || project.cloud?.[key] === cloud[key]);
-                if (!progressOnly) canvasPersistence.patchProject(id, { cloud }, nextProject, false);
                 return { projects: state.projects.map((item) => (item.id === id ? nextProject : item)) };
             }),
     }),
@@ -1456,7 +1268,6 @@ const canvasStoreWithHydrationState: typeof canvasStoreStateCreator = (set, get,
             projects: state.projects.some((item) => item.id === project.id) ? state.projects : [project, ...state.projects],
             deletedProjects: state.deletedProjects.filter((deleted) => deleted.id !== project.id),
         }));
-    replaceCanvasCloudProjectInMemory = (project) => setStateWithoutPersistence((state) => ({ projects: state.projects.map((current) => current.id === project.id ? project : current) }));
     readCanvasProjectsInMemory = () => get().projects;
     return initialState;
 };
@@ -1467,15 +1278,6 @@ export const useCanvasStore = create<CanvasStore>()(canvasStoreWithHydrationStat
 export async function persistCanvasProjectPatch(id: string, patch: CanvasProjectUpdatePatch) {
     useCanvasStore.getState().updateProject(id, patch);
     await flushCanvasLocalSave(id);
-}
-
-export async function acceptCanvasCloudProject(input: Parameters<typeof canvasPersistence.acceptCloudProject>[0]) {
-    try {
-        await flushCanvasLocalSave(input.localProjectId);
-    } catch (error) {
-        if (!isCanvasLocalSaveConflictError(error)) throw error;
-    }
-    return canvasPersistence.acceptCloudProject(input);
 }
 
 function withoutCloudSummary(project: CanvasProject): CanvasProject {

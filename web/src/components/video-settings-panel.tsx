@@ -3,14 +3,11 @@ import { type ReactNode, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 
 import i18n from "@/i18n";
-import { ImageSettingsTheme, RemoteDirectoryRefreshNotice } from "@/components/image-settings-panel";
+import { ImageSettingsTheme } from "@/components/image-settings-panel";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { clampResolutionToAllowed, normalizeResolutionToken, resolveEffectiveLocalVideoParams } from "@/lib/local-video-capabilities";
 import { aspectRatioLabel, clampVideoSeconds, computeVideoSize, inferVideoRatio, parseVideoResolution, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions, videoSecondsRangeForModel } from "@/lib/media-size";
 import { type AiConfig } from "@/stores/use-config-store";
-import { usePlatformModelDirectory } from "@/hooks/use-platform-model-directory";
-import { normalizeVideoParametersForSelection, selectVideoModelParameters, videoParameterPatch } from "@/lib/platform-model-parameters";
-import { matchRemoteModel } from "@/services/platform-model-directory";
 import { AspectRatioOptions } from "@/components/aspect-ratio-options";
 import { ParameterSlider } from "@/components/parameter-slider";
 import { HelpTooltip } from "@/components/settings-help";
@@ -53,25 +50,12 @@ export type VideoSettingsPatch = Partial<Pick<AiConfig, "videoVariantId" | "vide
 
 type VideoSettingKey = Parameters<VideoSettingsPanelProps["onConfigChange"]>[0];
 
-export function VideoSettingsPanel({ config, model: selectedModel, onConfigChange, onConfigPatch, onVideoVariantChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5", hasVideoInput = false, synchronizeDefaults = true, parameterNotice, modeUnavailableReason }: VideoSettingsPanelProps) {
+export function VideoSettingsPanel({ config, model: selectedModel, onConfigChange, onConfigPatch, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5", hasVideoInput = false, synchronizeDefaults = true, modeUnavailableReason }: VideoSettingsPanelProps) {
     const { t } = useTranslation();
     const targetModel = selectedModel || config.videoModel;
-    const directory = usePlatformModelDirectory(config.channelMode === "remote");
-    const matchedPlatformModel = matchRemoteModel(directory.models, targetModel, "video") || null;
-    const remoteView = matchedPlatformModel ? selectVideoModelParameters(matchedPlatformModel, config, { hasVideoInput }) : null;
-    const remoteDurationIndex = remoteView ? remoteView.durations.findIndex((item) => item.value === remoteView.duration) : 0;
-    const localEffective = !remoteView?.hasPublicConfig
-        ? resolveEffectiveLocalVideoParams(config, targetModel, { hasVideoInput })
-        : null;
+    const localEffective = resolveEffectiveLocalVideoParams(config, targetModel, { hasVideoInput });
     useEffect(() => {
-        if (!synchronizeDefaults || !remoteView?.hasPublicConfig) return;
-        const patch = videoParameterPatch(matchedPlatformModel || undefined, config, { hasVideoInput });
-        for (const [key, value] of Object.entries(patch) as Array<[VideoSettingKey, string]>) {
-            if (config[key] !== value) onConfigChange(key, value, "resolved-default");
-        }
-    }, [config, hasVideoInput, onConfigChange, matchedPlatformModel, remoteView?.hasPublicConfig, synchronizeDefaults]);
-    useEffect(() => {
-        if (!synchronizeDefaults || config.channelMode === "remote" || !localEffective) return;
+        if (!synchronizeDefaults || !localEffective) return;
         const entries = (Object.entries(localEffective.needsRepairPatch) as Array<[VideoSettingKey, string]>)
             .filter(([key, value]) => value !== undefined && config[key] !== value);
         if (!entries.length) return;
@@ -83,101 +67,6 @@ export function VideoSettingsPanel({ config, model: selectedModel, onConfigChang
             }
         }
     }, [config, localEffective, onConfigChange, onConfigPatch, synchronizeDefaults]);
-    if (config.channelMode === "remote" && !remoteView?.hasPublicConfig)
-        return parameterNotice !== undefined ? <>{parameterNotice}</> : <RemoteVideoParametersNotice theme={theme} className={className} message={directory.status === "error" ? directory.error : directory.status === "loading" ? "模型列表加载中" : "当前远程模型没有公开参数"} onRetry={directory.status === "error" ? directory.retry : undefined} />;
-    if (remoteView?.hasPublicConfig)
-        return (
-            <ImageSettingsTheme theme={theme}>
-                <div className={className} style={{ color: theme.node.text }}>
-                    {showTitle ? <div className="text-lg font-semibold">{t("settingsPanels.video.title")}</div> : null}
-                    <RemoteDirectoryRefreshNotice status={directory.status} error={directory.error} onRetry={directory.retry} />
-                    {parameterNotice !== undefined ? parameterNotice : remoteView.invalidReason ? <div role="status" className="text-xs leading-5">{remoteView.invalidReason}</div> : null}
-                    {remoteView.variants.length ? (
-                        <SettingGroup title={t("settingsPanels.video.version")} color={theme.node.muted}>
-                            <div className="grid grid-cols-3 gap-1">
-                                {remoteView.variants.map((item) => (
-                                    <ParameterChoice key={item.id} disabled={item.disabled} selected={remoteView.variantId === item.id} theme={theme} onClick={() => {
-                                        if (onVideoVariantChange) {
-                                            onVideoVariantChange(item.id);
-                                            return;
-                                        }
-                                        const patch = normalizeVideoParametersForSelection(matchedPlatformModel || undefined, { ...config, videoVariantId: item.id });
-                                        if (!patch) return;
-                                        if (onConfigPatch) onConfigPatch(patch);
-                                        else for (const [key, value] of Object.entries(patch) as Array<[VideoSettingKey, string]>) onConfigChange(key, value);
-                                    }}>
-                                        {item.description ? <span className="inline-flex items-center gap-1.5">{item.label}<HelpTooltip title={item.description} label={`${item.label}版本说明`} /></span> : item.label}
-                                    </ParameterChoice>
-                                ))}
-                            </div>
-                        </SettingGroup>
-                    ) : null}
-                    <SettingGroup title={t("settingsPanels.video.mode")} color={theme.node.muted}>
-                        <div className="grid grid-cols-2 gap-1">
-                            {remoteView.modes.map((item) => (
-                                <ParameterChoice key={item.value} disabled={item.disabled || Boolean(modeUnavailableReason?.(item.value))} selected={remoteView.mode === item.value} theme={theme} onClick={() => onConfigChange("videoMode", item.value)}>
-                                    {item.tooltip ? <span title={modeUnavailableReason?.(item.value)} className="inline-flex items-center gap-1.5">{item.label}<HelpTooltip title={item.tooltip} label={`${item.label}模式说明`} /></span> : item.label}
-                                </ParameterChoice>
-                            ))}
-                        </div>
-                    </SettingGroup>
-                    <SettingGroup title={t("settingsPanels.video.resolution")} color={theme.node.muted}>
-                        <div className="grid grid-cols-3 gap-1">
-                            {remoteView.resolutions.map((item) => (
-                                <ParameterChoice key={`${item.label}:${item.size}`} selected={remoteView.resolution?.label === item.label && remoteView.resolution?.size === item.size} theme={theme} onClick={() => {
-                                    if (onConfigPatch) onConfigPatch({ vquality: item.label, size: item.size });
-                                    else {
-                                        onConfigChange("vquality", item.label);
-                                        onConfigChange("size", item.size);
-                                    }
-                                }}>
-                                    {item.label}
-                                </ParameterChoice>
-                            ))}
-                        </div>
-                    </SettingGroup>
-                    <SettingGroup title={t("settingsPanels.video.ratio")} color={theme.node.muted}>
-                        {remoteView.fixedAspectRatio ? (
-                            <div className="grid grid-cols-4 gap-1"><ParameterChoice selected theme={theme} onClick={() => undefined}>自动</ParameterChoice></div>
-                        ) : <AspectRatioOptions options={remoteView.ratios} value={remoteView.ratio} theme={theme} onChange={(value) => onConfigChange("videoAspectRatio", value)} />}
-                    </SettingGroup>
-                    {remoteView.audioEnabled ? (
-                        <AudioToggleSlider
-                            checked={remoteView.generateAudio}
-                            label={t("settingsPanels.video.audio")}
-                            ariaLabel={t("settingsPanels.video.generateAudio")}
-                            theme={theme}
-                            onChange={(checked) => onConfigChange("videoGenerateAudio", String(checked))}
-                        />
-                    ) : null}
-                    <div className="flex items-center gap-3">
-                        <span className="shrink-0 text-xs font-medium" style={{ color: theme.node.muted }}>
-                            {t("settingsPanels.video.seconds")}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                            {remoteView.fixedDuration ? (
-                                <div className="flex justify-end"><ParameterChoice selected theme={theme} onClick={() => undefined}>自动</ParameterChoice></div>
-                            ) : <ParameterSlider
-                                    key={`${targetModel}:${remoteView.variantId}:${remoteView.durations.map((item) => item.value).join(",")}`}
-                                    ariaLabelForHandle="视频时长"
-                                    min={0}
-                                    max={Math.max(1, remoteView.durations.length - 1)}
-                                    step={1}
-                                    marks={Object.fromEntries(remoteView.durations.map((_, index) => [index, ""]))}
-                                    value={Math.max(0, remoteDurationIndex)}
-                                    invalidValue={remoteDurationIndex < 0 ? `${remoteView.duration}s` : undefined}
-                                    numericValues={remoteView.durations.map((item) => Number(item.value))}
-                                    fixed={remoteView.durations.length === 1}
-                                    disabled={remoteView.durations.length === 0}
-                                    onCommit={(index) => onConfigChange("videoSeconds", remoteView.durations[index].value)}
-                                    formatValue={(index) => remoteView.durations[index]?.label || `${remoteView.durations[index]?.value ?? remoteView.duration}s`}
-                                    outputClassName="w-10"
-                                />}
-                        </div>
-                    </div>
-                </div>
-            </ImageSettingsTheme>
-        );
     const secondsRange = videoSecondsRangeForModel(targetModel);
     const seconds = Number(clampVideoSeconds(config.videoSeconds || "6", secondsRange.max));
     const effective = localEffective!;

@@ -1,7 +1,6 @@
 import { animateCanvasNode } from "./canvas-node-motion";
 import { useCallback, useRef, useState, useLayoutEffect, useSyncExternalStore } from "react";
 import { readCanvasUploadStatus, subscribeCanvasUploadStatus, isCanvasUploadComplete, canvasUploadStatusText } from "@/services/canvas-upload-status";
-import { retryCanvasMediaUpload } from "@/services/canvas-project-persistence";
 import { getImageBlob } from "@/services/image-storage";
 import type { CanvasNodeData } from "@/types/canvas";
 import type { CanvasTheme } from "@/lib/canvas-theme";
@@ -52,7 +51,6 @@ export function CanvasUploadStatus({ scope = "", node, theme, previewUrl, previe
             event.stopPropagation(); if (retrying) return; setRetrying(true);
             try {
                 await getImageBlob(key);
-                if (!scope.startsWith("local:")) { await retryCanvasMediaUpload(scope.slice(scope.indexOf(":") + 1)); }
             } catch { setRetryError("保存尚未完成，请保留当前结果后重试"); }
             finally { setRetrying(false); }
         }} title={retryError || undefined}>{retrying ? "正在重试保存" : "结果尚未保存 · 重试"}</button>
@@ -64,9 +62,6 @@ export function CanvasUploadStatus({ scope = "", node, theme, previewUrl, previe
         }} onError={() => setLoaded(preview)} /> : null}
         <span className="relative">{status ? canvasUploadStatusText(status) : "正在显示…"}</span>
         {status?.phase === "confirming" && status.saveError && <span className="relative">图片已上传，无需重新传输</span>}
-        {status?.error || status?.saveError ? <><span className="relative">{status.error ? uploadErrorMessage : "修改已保留在本机"}</span><button type="button" disabled={retrying} className="relative pointer-events-auto px-2 py-1 hover:opacity-70" onPointerDown={event => event.stopPropagation()} onClick={async event => {
-            event.stopPropagation(); if (retrying) return; setRetrying(true); setRetryError("");
-            try { await retryCanvasMediaUpload(scope.slice(scope.indexOf(":") + 1)); } catch { setRetryError("重试未能完成，请保留当前页面后再试"); } finally { setRetrying(false); }
-        }}>{retrying ? "正在重试" : status.error ? "重试上传" : "重试保存"}</button>{retryError ? <span role="alert">{retryError}</span> : null}</> : null}
+        {status?.error || status?.saveError ? <><span className="relative">{status.error ? uploadErrorMessage : "修改已保留在本机"}</span>{retryError ? <span role="alert">{retryError}</span> : null}</> : null}
     </div>;
 }

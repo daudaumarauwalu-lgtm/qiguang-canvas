@@ -10,12 +10,12 @@ import { Play, RefreshCw, Volume2, VolumeX } from "lucide-react";
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useCanvasTouchMode } from "./use-canvas-touch-mode";
-import { CanvasViewportContext } from "./canvas-viewport-context";
+import { CanvasViewportScaleContext } from "./canvas-viewport-context";
 import { CanvasVideoControls } from "./canvas-video-controls";
 
 import { pauseOtherCanvasMedia } from "./canvas-preview-policy";
 import { withLocalProxy } from "@/stores/use-config-store";
-import { retryBackgroundVideoDownload, useBackgroundVideoDownloadState } from "@/services/background-media-download";
+import { retryBackgroundMediaDownload, useBackgroundMediaDownloadState } from "@/services/background-media-download";
 
 type Props = { hovered?: boolean; selected?: boolean; suspended?: boolean; tier?: 320 | 1600; storageKey?: string; previewKey?: string; resultIdentity?: string; src?: string; poster?: string; scope?: string; enabled: boolean; stopped?: boolean; onReady?: (ready: boolean) => void; nodeId?: string; onMetadata?: (width: number, height: number) => void; onExpand?: () => void };
 
@@ -54,7 +54,7 @@ function CanvasVideoElement({ ref, ...props }: ComponentPropsWithRef<"video">) {
 // screen-sized layout, cancelling only the camera scale on this same element.
 // Its node, clipping, stacking, events and decoder ownership stay in place.
 function CanvasControlledVideoElement({ ref, touch, onExpand, ...props }: ComponentPropsWithRef<"video"> & { touch: boolean; onExpand?: () => void }) {
-    const { k } = useContext(CanvasViewportContext);
+    const k = useContext(CanvasViewportScaleContext);
     const videoRef = useRef<HTMLVideoElement>(null);
     const frameRef = useRef<HTMLDivElement>(null);
     useImperativeHandle(ref, () => videoRef.current!, []);
@@ -74,7 +74,27 @@ function CanvasControlledVideoElement({ ref, touch, onExpand, ...props }: Compon
 }
 
 export const CanvasHoverVideo = memo(function CanvasHoverVideo({ storageKey, previewKey, resultIdentity, src, poster, scope = "local", enabled, stopped = false, onReady, nodeId, onMetadata, hovered = false, selected = false, suspended = false, tier, onExpand }: Props) {
-    const identity = `${scope}\n${resultIdentity || `${storageKey || ""}\n${src || ""}`}`;
+    const rawSourceIdentity = resultIdentity || `${storageKey || ""}\n${src || ""}`;
+    const stableSourceRef = useRef({ nodeId, storageKey, src, resolvedIdentity: rawSourceIdentity });
+    if (resultIdentity) {
+        stableSourceRef.current = { nodeId, storageKey, src, resolvedIdentity: resultIdentity };
+    } else if (
+        nodeId
+        && stableSourceRef.current.nodeId === nodeId
+        && !stableSourceRef.current.storageKey
+        && Boolean(stableSourceRef.current.src)
+        && Boolean(storageKey)
+        && !src
+    ) {
+        stableSourceRef.current = { nodeId, storageKey, src, resolvedIdentity: stableSourceRef.current.resolvedIdentity };
+    } else if (
+        stableSourceRef.current.nodeId !== nodeId
+        || stableSourceRef.current.storageKey !== storageKey
+        || stableSourceRef.current.src !== src
+    ) {
+        stableSourceRef.current = { nodeId, storageKey, src, resolvedIdentity: rawSourceIdentity };
+    }
+    const identity = `${scope}\n${stableSourceRef.current.resolvedIdentity}`;
     const theme = canvasThemes[useThemeStore(state => state.theme)];
     const touchMode = useCanvasTouchMode();
     const [readyIdentity, setReadyIdentity] = useState("");
@@ -106,7 +126,7 @@ export const CanvasHoverVideo = memo(function CanvasHoverVideo({ storageKey, pre
         ? savedPreviewReady && previewUrl !== failedPreviewUrl ? previewUrl || originalUrl : originalUrl
         : storageKey ? "" : canvasMediaPreviewPath(src, "video-preview") || "") || remoteStreamUrl;
     const directUrl = automatic ? hoverUrl : explicitUrl;
-    const bgDownload = useBackgroundVideoDownloadState(src, Boolean(storageKey));
+    const bgDownload = useBackgroundMediaDownloadState(src, "video", Boolean(storageKey));
     const [playback, dispatch] = useReducer(reduceCanvasVideoPlayback, { identity, directUrl }, createCanvasVideoPlaybackState);
     const defaultMuted = useCanvasPreferencesStore(state => state.videoDefaultMuted);
     const volume = useCanvasPreferencesStore(state => state.mediaVolume);
@@ -129,10 +149,12 @@ export const CanvasHoverVideo = memo(function CanvasHoverVideo({ storageKey, pre
     // Keep the active stream while playing; adopt the new source on pause/end.
     const latestSource = useRef({ identity, directUrl });
     latestSource.current = { identity, directUrl };
+    const savedLocalUrlRef = useRef<{ identity: string; url: string } | null>(null);
     const handoffPosition = useRef<{ time: number; volume: number; rate: number; loop: boolean } | null>(null);
     const handoffPaused = useRef(false);
     useLayoutEffect(() => {
         handoffPosition.current = null;
+        savedLocalUrlRef.current = null;
         setFailedPreviewUrl("");
         setFailedNativeUrl("");
         handoffPaused.current = false;
@@ -143,15 +165,16 @@ export const CanvasHoverVideo = memo(function CanvasHoverVideo({ storageKey, pre
         setPlayRequested(false);
         dispatch({ type: "source", identity, directUrl });
     }, [identity]);
-    const adoptSavedSource = (player = displayedRef.current) => {
+    const adoptSavedSource = (player = displayedRef.current, overrideUrl?: string) => {
         if (latestSource.current.identity !== identity) return;
-        if (automaticRef.current && !directUrl.includes("variant=video-preview")) return;
-        if (!player || playback.displayed?.identity !== identity || !directUrl || playback.displayed.url === directUrl) return;
-        if (playback.pending?.url === directUrl || player.src === new URL(directUrl, window.location.href).href) return;
+        const targetUrl = overrideUrl || (savedLocalUrlRef.current?.identity === identity ? savedLocalUrlRef.current.url : "") || directUrl;
+        if (automaticRef.current && !savedLocalUrlRef.current && !targetUrl.includes("variant=video-preview")) return;
+        if (!player || playback.displayed?.identity !== identity || !targetUrl || playback.displayed.url === targetUrl) return;
+        if (playback.pending?.url === targetUrl || player.src === new URL(targetUrl, window.location.href).href) return;
         handoffPosition.current = { time: player.currentTime, volume: player.volume, rate: player.playbackRate, loop: player.loop };
         playbackVolume.current = player.volume;
         handoffPaused.current = player.paused;
-        dispatch({ type: "resolved", identity, url: directUrl, attempt: playback.attempt });
+        dispatch({ type: "resolved", identity, url: targetUrl, attempt: playback.attempt });
     };
     useEffect(() => {
         if (playRequested && displayedRef.current?.paused && !handoffPaused.current) adoptSavedSource();
@@ -172,10 +195,24 @@ export const CanvasHoverVideo = memo(function CanvasHoverVideo({ storageKey, pre
             if (!handle.url) { handle.release(); throw new Error("视频暂时无法读取"); }
             releaseByUrl.current.get(handle.url)?.();
             releaseByUrl.current.set(handle.url, handle.release);
+            savedLocalUrlRef.current = { identity, url: handle.url };
+            const activePlayer = displayedRef.current;
+            if (activePlayer && playback.displayed?.identity === identity) {
+                // Keep active playback completely uninterrupted; adopt the local file on pause or loop/end.
+                if (!activePlayer.paused && !activePlayer.ended) {
+                    return;
+                }
+                adoptSavedSource(activePlayer, handle.url);
+                return;
+            }
             dispatch({ type: "resolved", identity, url: handle.url, attempt });
-        }).catch(() => { if (current) dispatch({ type: "failed", identity, url: "" }); });
+        }).catch(() => {
+            if (current && playback.displayed?.identity !== identity) {
+                dispatch({ type: "failed", identity, url: "" });
+            }
+        });
         return () => { current = false; controller.abort(); };
-    }, [enabled, identity, playback.attempt, playRequested, storageKey, src, scope, originalUrl]);
+    }, [enabled, identity, playback.attempt, playback.displayed?.identity, playRequested, storageKey, src, scope, originalUrl]);
     useEffect(() => {
         if (enabled && playRequested && !storageKey && !directUrl) dispatch({ type: "failed", identity, url: "" });
     }, [enabled, playRequested, storageKey, directUrl, identity]);
@@ -324,7 +361,16 @@ export const CanvasHoverVideo = memo(function CanvasHoverVideo({ storageKey, pre
         data-canvas-no-zoom
         onPointerDown={() => { manualRequest.current = true; }}
         onLoadedData={pending ? (event) => {
-            if (!touchMode) startPlayer(event.currentTarget);
+            const player = event.currentTarget;
+            if (player.seeking) return;
+            if (!touchMode) startPlayer(player);
+            handoffPosition.current = null;
+            dispatch({ type: "ready", identity: candidate.identity, url: candidate.url });
+        } : undefined}
+        onSeeked={pending ? (event) => {
+            const player = event.currentTarget;
+            if (player.readyState < 2) return;
+            if (!touchMode) startPlayer(player);
             handoffPosition.current = null;
             dispatch({ type: "ready", identity: candidate.identity, url: candidate.url });
         } : undefined}
@@ -380,36 +426,22 @@ export const CanvasHoverVideo = memo(function CanvasHoverVideo({ storageKey, pre
             <CanvasVideoPoster key={identity} storageKey={storageKey} previewKey={previewKey} resultIdentity={identity} src={src} posterSrc={poster} scope={scope} tier={tier} enabled={enabled && !stopped} onReady={onCoverReady} />
         </div>
         {!playRequested && enabled && coverReady ? <button type="button" data-canvas-media-control aria-label="播放视频" className="canvas-video-touch-play absolute left-1/2 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 rounded-full bg-black/60 px-3 py-2 text-xs text-white" onPointerDown={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); requestPlayback(); }}><Play className="mr-1 inline size-4" fill="currentColor" />播放视频</button> : null}
-        {enabled && !stopped && !storageKey && bgDownload && bgDownload.status !== "completed" ? (
-            bgDownload.status === "error" ? (
-                <button
-                    type="button"
-                    data-canvas-media-control
-                    className="absolute right-2.5 top-2.5 z-20 flex items-center gap-1 rounded-full bg-red-950/80 px-2.5 py-1 text-[11px] font-medium text-red-200 backdrop-blur-sm transition hover:bg-red-900/90"
-                    title={bgDownload.error || "后台下载失败，点击重新下载到本地"}
-                    onPointerDown={(event) => event.stopPropagation()}
-                    onMouseDown={(event) => event.stopPropagation()}
-                    onClick={(event) => {
-                        event.stopPropagation();
-                        retryBackgroundVideoDownload(src);
-                    }}
-                >
-                    <RefreshCw className="size-3" />
-                    <span>缓存失败 · 点击重试</span>
-                </button>
-            ) : (
-                <div
-                    className="pointer-events-none absolute right-2.5 top-2.5 z-20 flex items-center gap-1.5 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-medium text-white/90 backdrop-blur-sm"
-                    title="视频已可在线预览，正在后台分段加速保存到本地"
-                >
-                    <span className="size-1.5 animate-pulse rounded-full bg-amber-400" />
-                    <span>
-                        {bgDownload.percent !== null
-                            ? `后台分段缓存 ${bgDownload.percent}%`
-                            : "后台准备缓存…"}
-                    </span>
-                </div>
-            )
+        {enabled && !stopped && !storageKey && bgDownload?.status === "error" ? (
+            <button
+                type="button"
+                data-canvas-media-control
+                className="absolute right-2.5 top-2.5 z-20 flex items-center gap-1 rounded-full bg-red-950/80 px-2.5 py-1 text-[11px] font-medium text-red-200 backdrop-blur-sm transition hover:bg-red-900/90"
+                title={bgDownload.error || "后台下载失败，点击重新下载到本地"}
+                onPointerDown={(event) => event.stopPropagation()}
+                onMouseDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                    event.stopPropagation();
+                    retryBackgroundMediaDownload(src, "video");
+                }}
+            >
+                <RefreshCw className="size-3" />
+                <span>下载失败 · 重试</span>
+            </button>
         ) : null}
         {enabled && playRequested && playback.status === "loading" && !displayed && !pending ? <span className="text-xs text-white/70">视频读取中…</span> : null}
         {enabled && !stopped && playback.status === "error" ? <button type="button" data-canvas-media-control className="absolute z-20 rounded-lg bg-black/70 px-3 py-2 text-xs text-white" onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); requestPlayback(); }}>重试播放</button> : null}
@@ -449,7 +481,10 @@ export function CanvasAudioPlayer({ storageKey, src, durationMs, resultIdentity,
         let current = true;
         let release: (() => void) | undefined;
         setError(false);
-        void acquireMediaDisplayUrl(request.storageKey, request.src || "").then(handle => {
+        const effectiveSrc = !request.storageKey && request.src && /^https?:\/\//i.test(request.src)
+            ? withLocalProxy(request.src)
+            : (request.src || "");
+        void acquireMediaDisplayUrl(request.storageKey, effectiveSrc).then(handle => {
             if (!current) return handle.release();
             release = handle.release;
             if (!handle.url || (request.storageKey && handle.url === request.src && request.src?.startsWith("blob:"))) throw new Error("音频暂时无法读取");

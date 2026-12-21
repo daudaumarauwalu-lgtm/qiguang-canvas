@@ -222,6 +222,9 @@ async function imagePreview(blob: Blob, signal: AbortSignal, side: number) {
 async function extractVideoFrameFromSrc(src: string, signal: AbortSignal, side: number): Promise<Blob | null> {
     const video = document.createElement("video");
     try {
+        if (/^https?:\/\//i.test(src)) {
+            video.crossOrigin = "anonymous";
+        }
         video.muted = true;
         video.playsInline = true;
         video.preload = "metadata";
@@ -242,12 +245,13 @@ async function extractVideoFrameFromSrc(src: string, signal: AbortSignal, side: 
                 error ? reject(error) : resolve();
             };
             const abort = () => finish(signal.reason || new DOMException("Aborted", "AbortError"));
-            const timer = setTimeout(() => finish(new Error("封面读取超时")), 12_000);
+            const timer = setTimeout(() => finish(new Error("封面读取超时")), 25_000);
             const seekOrFinish = () => {
                 if (video.videoWidth > 0 && video.videoHeight > 0 && video.readyState >= 2) {
                     finish();
                     return;
                 }
+                video.preload = "auto";
                 try {
                     video.currentTime = 0.001;
                 } catch {
@@ -257,9 +261,15 @@ async function extractVideoFrameFromSrc(src: string, signal: AbortSignal, side: 
             video.onloadedmetadata = seekOrFinish;
             video.onloadeddata = () => {
                 if (video.videoWidth > 0 && video.videoHeight > 0) finish();
-                else video.currentTime = 0;
+                else {
+                    try {
+                        video.currentTime = 0.001;
+                    } catch {}
+                }
             };
-            video.onseeked = () => finish();
+            video.onseeked = () => {
+                if (video.videoWidth > 0 && video.videoHeight > 0) finish();
+            };
             video.onerror = () => finish(new Error("封面暂时无法读取"));
             signal.addEventListener("abort", abort, { once: true });
             if (signal.aborted) return abort();
@@ -285,13 +295,62 @@ async function videoPreview(blob: Blob, signal: AbortSignal, side: number): Prom
     }
 }
 
-/** Stream frame 0 directly from a Range-capable desktop URL (e.g. qiguang://media/...) without loading the full video into RAM. */
+/** Stream frame 0 directly from a Range-capable desktop or proxied URL without loading the full video into RAM. */
 export async function createLocalVideoPreviewFromUrl(url: string, signal: AbortSignal, side = PREVIEW_SIDE): Promise<Blob | null> {
     const release = await acquireMediaPreviewDecoder(signal);
     try {
         return await extractVideoFrameFromSrc(url, signal, side);
     } finally {
         release();
+    }
+}
+
+/** Decode and downscale a remote/proxied image URL directly into a bounded preview Blob for immediate display. */
+export async function createLocalImagePreviewFromUrl(url: string, signal: AbortSignal, side = PREVIEW_SIDE): Promise<Blob | null> {
+    if (typeof Image === "undefined" || typeof OffscreenCanvas === "undefined") {
+        const res = await fetch(url, { signal });
+        if (!res.ok) return null;
+        return await res.blob();
+    }
+
+    const releaseRead = await acquireOriginalReader(signal);
+    let img: HTMLImageElement | undefined;
+    let onAbort: (() => void) | undefined;
+    try {
+        img = new Image();
+        if (/^https?:\/\//i.test(url)) {
+            img.crossOrigin = "anonymous";
+        }
+        const abortPromise = new Promise<never>((_, reject) => {
+            onAbort = () => reject(signal.reason || new DOMException("Aborted", "AbortError"));
+            signal.addEventListener("abort", onAbort, { once: true });
+        });
+        signal.throwIfAborted();
+        img.src = url;
+        await Promise.race([img.decode(), abortPromise]);
+        signal.throwIfAborted();
+    } finally {
+        if (onAbort) signal.removeEventListener("abort", onAbort);
+        releaseRead();
+    }
+
+    if (!img || !img.naturalWidth || !img.naturalHeight) {
+        if (img) img.src = "";
+        return null;
+    }
+
+    const releaseDecode = await acquireMediaPreviewDecoder(signal);
+    try {
+        signal.throwIfAborted();
+        const ratio = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight));
+        const width = Math.max(1, Math.round(img.naturalWidth * ratio));
+        const height = Math.max(1, Math.round(img.naturalHeight * ratio));
+        const canvas = new OffscreenCanvas(width, height);
+        canvas.getContext("2d", { willReadFrequently: true })!.drawImage(img, 0, 0, width, height);
+        return await canvas.convertToBlob({ type: "image/webp", quality: 0.85 });
+    } finally {
+        img.src = "";
+        releaseDecode();
     }
 }
 

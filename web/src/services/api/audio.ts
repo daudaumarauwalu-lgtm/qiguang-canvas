@@ -1,64 +1,37 @@
 import axios from "axios";
 import { nanoid } from "nanoid";
-import { platformResultPreviews } from "./platform-result-preview";
-import { createPlatformTaskObservation, type PlatformTaskObservationOptions } from "./platform-task-observation";
-import type { PlatformGenerationResponse } from "./platform";
-import { readCanvasGeneratedMedia } from "@/services/canvas-generated-media";
-import { platformGenerationProgress, type GenerationProgressObservation } from "./generation-progress";
+import type { GenerationProgressObservation } from "./generation-progress";
 
-import i18n from "@/i18n";
 import { audioMimeType, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue } from "@/lib/audio-generation";
-import { dataUrlToFile, readFileAsDataUrl } from "@/lib/image-utils";
+import { readFileAsDataUrl } from "@/lib/image-utils";
 import { isQiguangOfficialChannel } from "@/lib/qiguang-relay-preset";
 import { scheduleQiguangBalanceRefresh } from "@/stores/use-qiguang-balance-store";
-import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
+import { readMediaMeta, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { outboundReferenceImageToDataUrl, outboundReferenceImageToFile } from "@/lib/outbound-image-slim";
 import { outboundReferenceVideoToFile } from "@/lib/outbound-video-slim";
 import { resolveModelChannel, resolveModelRequestConfig, resolveModelScript, resolveModelTemplate, withLocalProxy, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 import { aiApiUrl, aiHeaders as sharedAiHeaders, apiText, delay as wait, readApiErrorMessage, readAxiosErrorAsync, readStatusError as statusMessage } from "./api-client-helpers";
 import { runCustomModelTemplate } from "./custom-template-runner";
 import { runModelPlugin } from "./model-plugin";
-import { assertPlatformRemoteCapability } from "./platform-boundary";
-import { audioPlatformParameters, selectAudioModelParameters } from "@/lib/platform-model-parameters";
 import { readCanvasOriginal } from "@/services/canvas-original-read";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
-import { prepareReferenceDataUrls } from "./reference-preparation";
 import { getCachedQiguangMediaUrl, humanizeUpstreamRelayError, isPublicHttpUrl, uploadQiguangMediaFile } from "./qiguang-media";
-import {
-    createPlatformGeneration,
-    downloadPlatformAudioContent,
-    readPlatformAudioTask,
-    resolvePlatformModel,
-    resolvePlatformModelId,
-} from "./platform";
-import {
-    assertPlatformGenerationIdentity,
-    isClosedPlatformUnrecoverableTask,
-    platformTaskReviewRequired,
-    throwIfPlatformSubmissionUnknown,
-    withPlatformGenerationIdentity,
-    type PlatformGenerationIdentityOptions,
-} from "./platform-generation-request";
 
 type RequestOptions = {
     signal?: AbortSignal;
-    taskId?: string;
     images?: ReferenceImage[];
     videos?: ReferenceVideo[];
     audios?: ReferenceAudio[];
     readReferenceAudio?: (audio: ReferenceAudio, signal: AbortSignal) => Promise<Blob | null>;
-    onReferencePreparationError?: (error: unknown) => void;
     onPreview?: (url: string, taskId: string) => void;
     onProgress?: (value: GenerationProgressObservation) => void;
-} & PlatformGenerationIdentityOptions & PlatformTaskObservationOptions;
+};
 function aiHeaders(config: AiConfig) {
     return sharedAiHeaders(config, "application/json", config.model || config.audioModel);
 }
 
 export async function requestAudioGeneration(config: AiConfig, prompt: string, options?: RequestOptions): Promise<Blob> {
-    assertPlatformRemoteCapability(config, "audio");
-    if (config.channelMode === "remote") return requestPlatformAudioGeneration(config, prompt, options);
     const selectedModel = config.model || config.audioModel;
     const requestConfig = resolveModelRequestConfig(config, selectedModel);
     const model = requestConfig.model.trim();
@@ -387,7 +360,7 @@ async function downloadGeneratedAudioBlob(url: string, format: string, options?:
     return blob.type.startsWith("audio/") ? blob : new Blob([blob], { type: audioMimeType(format) });
 }
 
-async function requestAudioGenerations(
+async function requestAudioGenerationsResult(
     requestConfig: AiConfig,
     channel: Partial<ModelChannel> | undefined,
     model: string,
@@ -395,7 +368,7 @@ async function requestAudioGenerations(
     format: string,
     instructions: string,
     options?: RequestOptions,
-): Promise<Blob> {
+): Promise<{ blob?: Blob; remoteUrl?: string }> {
     const isQiguang = isQiguangOfficialChannel(channel, requestConfig.baseUrl);
     const useSeedAudioArrays = isQiguang || /seed-audio/i.test(model);
     const resolved = await resolveAudioGenerationReferences(requestConfig, channel, model, options);
@@ -435,11 +408,13 @@ async function requestAudioGenerations(
         const initial = unwrapAudioGenerationPayload(submitRes.data);
         const immediateB64 = extractAudioGenerationBase64(initial);
         if (immediateB64) {
-            return audioPluginBlob(immediateB64, format);
+            return { blob: await audioPluginBlob(immediateB64, format) };
         }
         const immediateUrl = extractAudioGenerationResultUrl(initial);
         if (immediateUrl) {
-            return downloadGeneratedAudioBlob(immediateUrl, format, options);
+            return /^https?:\/\//i.test(immediateUrl)
+                ? { remoteUrl: immediateUrl }
+                : { blob: await downloadGeneratedAudioBlob(immediateUrl, format, options) };
         }
 
         const taskId = String(initial.id || initial.task_id || "").trim();
@@ -470,11 +445,13 @@ async function requestAudioGenerations(
             const polled = unwrapAudioGenerationPayload(pollRes.data);
             const url = extractAudioGenerationResultUrl(polled);
             if (url) {
-                return downloadGeneratedAudioBlob(url, format, options);
+                return /^https?:\/\//i.test(url)
+                    ? { remoteUrl: url }
+                    : { blob: await downloadGeneratedAudioBlob(url, format, options) };
             }
             const b64 = extractAudioGenerationBase64(polled);
             if (b64) {
-                return audioPluginBlob(b64, format, options?.signal);
+                return { blob: await audioPluginBlob(b64, format, options?.signal) };
             }
             const status = String(polled.status || "").trim().toLowerCase();
             if (status === "completed" || status === "succeeded" || status === "success") {
@@ -484,8 +461,8 @@ async function requestAudioGenerations(
                 );
                 const contentBlob = normalizeBinaryBlob(contentRes.data, audioMimeType(format));
                 await assertAudioBlob(contentBlob);
-                if (contentBlob.type.startsWith("video/")) return contentBlob;
-                return contentBlob.type.startsWith("audio/") ? contentBlob : new Blob([contentBlob], { type: audioMimeType(format) });
+                if (contentBlob.type.startsWith("video/")) return { blob: contentBlob };
+                return { blob: contentBlob.type.startsWith("audio/") ? contentBlob : new Blob([contentBlob], { type: audioMimeType(format) }) };
             }
             if (status === "failed" || status === "cancelled" || status === "canceled" || status === "error") {
                 const errMsg =
@@ -502,120 +479,136 @@ async function requestAudioGenerations(
     }
 }
 
-async function requestPlatformAudioGeneration(config: AiConfig, prompt: string, options?: RequestOptions): Promise<Blob> {
-    const taskId = await requestPlatformAudioTaskResult(config, prompt, options);
-    const blob = await downloadPlatformAudioContent(taskId, options?.signal);
-    await assertAudioBlob(blob);
-    return blob;
+async function requestAudioGenerations(
+    requestConfig: AiConfig,
+    channel: Partial<ModelChannel> | undefined,
+    model: string,
+    prompt: string,
+    format: string,
+    instructions: string,
+    options?: RequestOptions,
+): Promise<Blob> {
+    const out = await requestAudioGenerationsResult(requestConfig, channel, model, prompt, format, instructions, options);
+    if (out.blob) return out.blob;
+    if (out.remoteUrl) return downloadGeneratedAudioBlob(out.remoteUrl, format, options);
+    throw new Error(apiText("audioGenerationFailed"));
 }
 
-/** Canvas platform results already belong to cloud storage; local/plugin results still upload. */
-export async function requestCanvasAudioGeneration(config: AiConfig, prompt: string, options: RequestOptions & { cloudProjectId: () => string | undefined }): Promise<UploadedFile & { taskId?: string }> {
-    assertPlatformRemoteCapability(config, "audio");
-    if (config.channelMode !== "remote") return storeGeneratedAudio(await requestAudioGeneration(config, prompt, options), config.audioFormat, options);
-    const taskId = await requestPlatformAudioTaskResult(config, prompt, options);
-    const projectId = options.cloudProjectId();
-    if (!projectId) throw new Error("画布云端身份尚未就绪，生成任务已保留");
-    return { ...await readCanvasGeneratedMedia(projectId, taskId, 0, "audio", options.signal), taskId };
-}
-
-async function requestPlatformAudioTaskResult(config: AiConfig, prompt: string, options?: RequestOptions): Promise<string> {
-    const selectedModel = (config.model || config.audioModel).trim();
-    let taskId = options?.taskId?.trim() || "";
-    let task;
-    if (taskId) {
-        task = await readPlatformAudioTask(taskId, options?.signal);
-    } else {
-        const [modelId, model] = await Promise.all([
-            resolvePlatformModelId(config, selectedModel, "audio"),
-            resolvePlatformModel(config, selectedModel, "audio"),
-        ]);
-        if (!modelId || !model) throw new Error("模型目录不可用，请重新选择模型");
-        const view = selectAudioModelParameters(model, config);
-        if (!view.isValid) throw new Error(view.invalidReason || "当前音频参数不可用");
-        const parameters = audioPlatformParameters(model, config);
-        const referenceAudios = view.isCosyVoice && view.voiceAction === "speech_synthesis" && view.voiceSourceMode === "sample"
-            ? await prepareAudioSamples(options)
-            : [];
-        task = await withPlatformGenerationIdentity(options, async (identity) => {
-            taskId = identity.requestId;
-            options?.onProgress?.({ stage: "submitting" });
-            return createPlatformGeneration("audios", { modelId, prompt, referenceAudios, parameters, ...identity }, options?.signal);
-        });
-    }
-    await waitForPlatformAudioTask(taskId, options, task);
-    return taskId;
-}
-
-async function prepareAudioSamples(options?: RequestOptions) {
-    try {
-        return await prepareReferenceDataUrls((options?.audios || []).map(audio => ({
-            key: audio.storageKey || audio.url,
-            read: async (signal: AbortSignal) => {
-                let readStage = "source";
-                try {
-                    const blob = await (options?.readReferenceAudio
-                        ? options.readReferenceAudio(audio, signal)
-                        : readCanvasOriginal(audio.storageKey, { kind: "audio", content: audio.url, signal }));
-                    signal.throwIfAborted();
-                    if (!blob?.size) throw Object.assign(new Error("声音样本原件不存在"), { code: "CANVAS_ORIGINAL_MISSING", readStage });
-                    readStage = "encoding";
-                    return await readFileAsDataUrl(blob, { signal });
-                } catch (error) {
-                    signal.throwIfAborted();
-                    if (error && typeof error === "object" && "code" in error && String(error.code).startsWith("CANVAS_ORIGINAL_")) throw error;
-                    throw Object.assign(new Error("声音样本读取失败"), { code: "CANVAS_ORIGINAL_INVALID", readStage });
-                }
-            },
-        })), options?.signal, {
-            referenceLabel: "声音样本",
-            onProgress: value => options?.onProgress?.({ stage: "preparing", referenceCompleted: value.completed, referenceTotal: value.total, retryingReference: value.retryingIndex }),
-        });
-    } catch (error) {
-        options?.signal?.throwIfAborted();
-        // Only this pre-create boundary can state that this attempt did not charge.
-        if (error && typeof error === "object" && "code" in error && String(error.code).startsWith("REFERENCE_PREPARATION_") && error instanceof Error) {
-            error.message += "，本次未扣积分";
+function extractPluginAudioRemoteUrl(result: unknown): string {
+    if (typeof result === "string" && /^https?:\/\//i.test(result.trim())) return result.trim();
+    if (result && typeof result === "object" && !(result instanceof Blob)) {
+        const record = result as Record<string, unknown>;
+        if (typeof record.b64_json !== "string" && typeof record.data !== "string" && typeof record.url === "string" && /^https?:\/\//i.test(record.url.trim())) {
+            return record.url.trim();
         }
-        try { options?.onReferencePreparationError?.(error); } catch { /* Diagnostics cannot replace the preparation failure. */ }
-        throw error;
     }
+    return "";
 }
 
-/** The same one-shot read feeds history recovery; it never starts a nested poller. */
-export async function readAudioGenerationTaskResult(taskId: string, options?: RequestOptions, initial?: PlatformGenerationResponse): Promise<boolean> {
-    const task = initial || await readPlatformAudioTask(taskId, options?.signal);
-    assertPlatformGenerationIdentity(task, taskId);
-    await throwIfPlatformSubmissionUnknown(task, taskId, options);
-    options?.signal?.throwIfAborted();
-    const review = platformTaskReviewRequired(task, taskId);
-    if (review) {
-        if (isClosedPlatformUnrecoverableTask(review, taskId)) await options?.onTaskId?.(undefined);
-        throw review;
+async function prepareImmediateRemoteAudio(remoteUrl: string, format: string, signal?: AbortSignal): Promise<UploadedFile & { pendingRemoteUrl: string }> {
+    const cleanUrl = remoteUrl.trim();
+    const probeController = new AbortController();
+    const onAbort = () => probeController.abort(signal?.reason);
+    if (signal?.aborted) {
+        onAbort();
+        throw signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError");
     }
-    const preview = platformResultPreviews(task, taskId, "audio")[0];
-    if (preview) options?.onPreview?.(preview.url, taskId);
-    const status = task.status?.toLowerCase();
-    if (status === "failed" || status === "error" || status === "cancelled") {
-        await options?.onTaskId?.(undefined);
-        throw new Error(typeof task.error === "string" ? task.error : task.error?.message || apiText("audioGenerationFailed"));
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = typeof window !== "undefined" ? window.setTimeout(() => probeController.abort(), 1000) : undefined;
+    let durationMs: number | undefined;
+    try {
+        const meta = await readMediaMeta(withLocalProxy(cleanUrl), "audio", probeController.signal);
+        durationMs = meta.durationMs;
+    } catch {
+        durationMs = undefined;
+    } finally {
+        if (timer !== undefined && typeof window !== "undefined") window.clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
     }
-    options?.onProgress?.(platformGenerationProgress(task));
-    return Boolean(task.data?.some(item => item.url));
+    signal?.throwIfAborted();
+    return {
+        url: cleanUrl,
+        storageKey: "",
+        bytes: 0,
+        mimeType: audioMimeType(format),
+        ...(durationMs !== undefined ? { durationMs } : {}),
+        pendingRemoteUrl: cleanUrl,
+    };
 }
 
-/** Observe the existing audio task, with the same bounded-wait semantics as images/videos. */
-export async function waitForPlatformAudioTask(taskId: string, options?: RequestOptions, initial?: PlatformGenerationResponse) {
-    const observation = createPlatformTaskObservation(4 * 60_000, options);
-    let task = initial;
-    for (;;) {
-        options?.signal?.throwIfAborted();
-        observation.throwIfExpired(taskId);
-        if (await readAudioGenerationTaskResult(taskId, options, task)) return;
-        task = undefined;
-        observation.throwIfExpired(taskId);
-        await wait(Math.min(1200, observation.remainingMs()), options?.signal);
+async function requestLocalCanvasAudioImmediate(config: AiConfig, prompt: string, options?: RequestOptions): Promise<UploadedFile & { pendingRemoteUrl?: string }> {
+    const selectedModel = config.model || config.audioModel;
+    const requestConfig = resolveModelRequestConfig(config, selectedModel);
+    const model = requestConfig.model.trim();
+    const format = normalizeAudioFormatValue(config.audioFormat);
+    const template = resolveModelTemplate(config, selectedModel);
+    if (template) {
+        if (!model) throw new Error(apiText("audioModelRequired"));
+        if (!requestConfig.baseUrl.trim()) throw new Error(apiText("baseUrlRequired"));
+        if (!requestConfig.apiKey.trim()) throw new Error(apiText("apiKeyRequired"));
+        const channel = resolveModelChannel(config, selectedModel);
+        const res = await runCustomModelTemplate({
+            capability: "audio",
+            channel,
+            modelName: model,
+            template,
+            vars: { prompt },
+            signal: options?.signal,
+        });
+        if (res.urls[0] && /^https?:\/\//i.test(res.urls[0].trim())) {
+            return prepareImmediateRemoteAudio(res.urls[0], format, options?.signal);
+        }
+        if (res.urls[0]) return storeGeneratedAudio(await audioPluginBlob(res.urls[0], format, options?.signal), format, options);
+        if (res.base64List[0]) return storeGeneratedAudio(await audioPluginBlob(res.base64List[0], format, options?.signal), format, options);
+        throw new Error(apiText("audioGenerationFailed"));
     }
+    const script = resolveModelScript(config, selectedModel);
+    if (script) {
+        if (!model) throw new Error(apiText("audioModelRequired"));
+        if (!requestConfig.baseUrl.trim()) throw new Error(apiText("baseUrlRequired"));
+        if (!requestConfig.apiKey.trim()) throw new Error(apiText("apiKeyRequired"));
+        try {
+            const result = await runModelPlugin({
+                capability: "audio",
+                script,
+                config: requestConfig,
+                prompt,
+                params: { voice: normalizeAudioVoiceValue(config.audioVoice), format, speed: normalizeAudioSpeedValue(config.audioSpeed), instructions: config.audioInstructions.trim() },
+                signal: options?.signal,
+            });
+            const pluginRemoteUrl = extractPluginAudioRemoteUrl(result);
+            if (pluginRemoteUrl) {
+                return prepareImmediateRemoteAudio(pluginRemoteUrl, format, options?.signal);
+            }
+            return storeGeneratedAudio(await audioPluginBlob(result, format, options?.signal), format, options);
+        } catch (error) {
+            throw new Error(await readAxiosErrorAsync(error, apiText("audioGenerationFailed")));
+        }
+    }
+    assertAudioConfig(requestConfig, model);
+    const channel = resolveModelChannel(config, selectedModel);
+    const instructions = config.audioInstructions.trim();
+    const isQiguang = isQiguangOfficialChannel(channel, requestConfig.baseUrl);
+    if (shouldUseAudioGenerationsEndpoint(channel, requestConfig.baseUrl, model)) {
+        try {
+            const out = await requestAudioGenerationsResult(requestConfig, channel, model, prompt, format, instructions, options);
+            if (out.remoteUrl) {
+                return await prepareImmediateRemoteAudio(out.remoteUrl, format, options?.signal);
+            }
+            if (out.blob) {
+                return await storeGeneratedAudio(out.blob, format, options);
+            }
+            throw new Error(apiText("audioGenerationFailed"));
+        } finally {
+            if (isQiguang) scheduleQiguangBalanceRefresh();
+        }
+    }
+    return storeGeneratedAudio(await requestAudioGeneration(config, prompt, options), format, options);
+}
+
+/** Local/plugin remote URLs display immediately and archive in background. */
+export async function requestCanvasAudioGeneration(config: AiConfig, prompt: string, options?: RequestOptions): Promise<UploadedFile & { taskId?: string; pendingRemoteUrl?: string }> {
+    return requestLocalCanvasAudioImmediate(config, prompt, options);
 }
 
 async function audioPluginBlob(result: unknown, format: string, signal?: AbortSignal): Promise<Blob> {

@@ -6,9 +6,6 @@ import { Button } from "antd";
 
 import { VideoSettingsPanel, videoModeLabel, videoResolutionLabel, videoSecondsLabel, type VideoSettingsChangeReason, type VideoSettingsPatch } from "@/components/video-settings-panel";
 import { resolveEffectiveLocalVideoParams } from "@/lib/local-video-capabilities";
-import { videoGenerationSummary } from "@/lib/canvas/canvas-generation-summary";
-import { usePlatformModelDirectory } from "@/hooks/use-platform-model-directory";
-import { filterRemoteModels, matchRemoteModel } from "@/services/platform-model-directory";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { AiConfig } from "@/stores/use-config-store";
@@ -33,21 +30,15 @@ export function CanvasVideoSettingsPopover({ config, onConfigChange, onConfigPat
     const [open, setOpen] = useState(false);
     const [buttonRect, setButtonRect] = useState<DOMRect | null>(null);
     const { t } = useTranslation();
-    const directory = usePlatformModelDirectory(config.channelMode === "remote");
-    const selected = matchRemoteModel(directory.models, config.model || config.videoModel, "video") || filterRemoteModels(directory.models, "video")[0];
     const audioLabel = config.videoGenerateAudio === "false" ? t("settingsPanels.video.audioOff") : t("settingsPanels.video.audioOn");
-    const localParams = config.channelMode !== "remote"
-        ? resolveEffectiveLocalVideoParams(config, config.model || config.videoModel, { hasVideoInput })
-        : null;
-    const summary = config.channelMode === "remote"
-        ? videoGenerationSummary(selected, config, t("settingsPanels.common.defaultVersion"), videoSecondsLabel) || t("settingsPanels.common.parameters")
-        : [
-            t("settingsPanels.common.defaultVersion"),
-            videoModeLabel(localParams?.videoMode ?? config.videoMode),
-            videoResolutionLabel(localParams?.resolution ?? config.vquality),
-            videoSecondsLabel(config.videoSeconds),
-            ...(localParams?.caps.supportsAudio !== false ? [audioLabel] : []),
-        ].join("·");
+    const localParams = resolveEffectiveLocalVideoParams(config, config.model || config.videoModel, { hasVideoInput });
+    const summary = [
+        t("settingsPanels.common.defaultVersion"),
+        videoModeLabel(localParams?.videoMode ?? config.videoMode),
+        videoResolutionLabel(localParams?.resolution ?? config.vquality),
+        videoSecondsLabel(config.videoSeconds),
+        ...(localParams?.caps.supportsAudio !== false ? [audioLabel] : []),
+    ].join("·");
 
     useEffect(() => {
         if (disabled && open) setOpen(false);

@@ -252,10 +252,8 @@ export function useCanvasMediaDownload(scope: string, signal: AbortSignal, nodes
         try {
             const result = await downloadCanvasMediaEntries(entries, {
                 scope, signal: controller.signal, scheduleRead, onTiming, readTimeoutMs: 15 * 60_000,
-                resolveTask: async (entry, taskSignal) => {
-                    if (!tasks || !entry.taskId) throw new Error("找不到原生成任务，请重新打开画布");
-                    const { resolveCanvasTaskDownload } = await import("@/services/canvas-task-download");
-                    return resolveCanvasTaskDownload(tasks.projectId, entry.taskId, taskSignal, entry.kind, entry.resultOrdinal ?? 0);
+                resolveTask: async () => {
+                    throw new Error("找不到原生成任务，请重新生成后下载");
                 },
                 onProgress: progress => {
                     if (controller.signal.aborted) return;

@@ -1,16 +1,12 @@
-import { isCanvasPageDocumentConfirmed, subscribeCanvasPageReceipt } from "@/services/canvas-page-persistence";
-import { canvasSaveDiagnosticKey, useCanvasSaveDiagnostics } from "@/services/canvas-save-diagnostics";
-import { canvasSaveFailureMessage } from "@/lib/canvas/canvas-save-diagnostic";
 import { APP_LAYERS } from "@/lib/app-layers";
-import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { useShallow } from "zustand/react/shallow";
+import { memo, useEffect, useRef, useState } from "react";
 import { Download, FileClock, History, Home, Images, Menu, PanelLeftClose, PanelLeftOpen, Plus, Redo2, Save, Settings, Trash2, Undo2, Upload } from "lucide-react";
 import { Dropdown, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { PlatformUserStatusActions } from "@/components/layout/platform-user-status-actions";
 import { canvasThemes } from "@/lib/canvas-theme";
-import { useCanvasLocalSaveStatus, useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { useCanvasLocalSaveStatus } from "@/stores/canvas/use-canvas-store";
 import { useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
 import { useSettingsDialogStore } from "@/stores/use-settings-dialog-store";
 import { useThemeStore } from "@/stores/use-theme-store";

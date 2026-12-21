@@ -3,7 +3,6 @@ import type { App } from "antd";
 import type { TFunction } from "i18next";
 
 import type { useCanvasEditorAccess } from "@/components/canvas/canvas-editor-access";
-import type { usePlatformModelDirectory } from "@/hooks/use-platform-model-directory";
 import type { CanvasNodePointerGesture } from "@/lib/canvas/canvas-node-pointer-intent";
 import type { CanvasSnapGuide, CanvasSnapLock, CanvasSnapTarget } from "@/lib/canvas/canvas-node-snap";
 import type { UploadedImage } from "@/services/image-storage";
@@ -51,7 +50,6 @@ export type CanvasNodeDragState = {
 export type CanvasDocumentHandle = ReturnType<typeof useCanvasDocument>;
 export type CanvasEditorAccessHandle = ReturnType<typeof useCanvasEditorAccess>;
 export type CanvasPageScopeHandle = ReturnType<typeof useCanvasPageScope>;
-export type PlatformDirectoryHandle = ReturnType<typeof usePlatformModelDirectory>;
 export type AntdMessageApi = ReturnType<typeof App.useApp>["message"];
 export type CanvasTranslate = TFunction;
 

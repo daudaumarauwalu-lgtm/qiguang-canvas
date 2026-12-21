@@ -12,7 +12,6 @@ import type { CanvasImageAngleParams } from "@/components/canvas/canvas-node-ang
 import type { ReferenceImage } from "@/types/image";
 import { CanvasNodeType, type CanvasConnection, type CanvasDeletedImageResult, type CanvasNodeData, type CanvasNodeImage, type CanvasNodeMetadata } from "@/types/canvas";
 import { nanoid } from "nanoid";
-import { resolveActiveRemoteModel } from "@/services/platform-model-directory";
 import { canvasVideoTaskSaveFailed, canvasImageTaskOwnsPrimarySelection, settleRestoredCanvasGeneration } from "@/lib/canvas/canvas-generation-cards";
 import { resolveCanvasGenerationDefaults } from "@/lib/canvas/canvas-generation-defaults";
 import { sameCanvasImageOutput } from "@/lib/canvas/canvas-generation-history-association";
@@ -448,13 +447,13 @@ export function mergeCanvasImageBatchSlots(existing: CanvasNodeImage[], slots: A
     return merged;
 }
 
-export function freezeCanvasImageGenerationConfig(config: AiConfig, model: PlatformModelParameters | undefined) {
-    const effectiveModel = model ?? (config.channelMode !== "remote" ? resolveLocalImageModelParameters(config, config.model) : undefined);
+export function freezeCanvasImageGenerationConfig(config: AiConfig, model?: PlatformModelParameters) {
+    const effectiveModel = model ?? resolveLocalImageModelParameters(config, config.model);
     const normalized = effectiveModel
-        ? { ...config, ...imageParameterPatch(effectiveModel, config, config.channelMode !== "remote"), ...imageAdjustmentParameterPatch(effectiveModel, config) }
+        ? { ...config, ...imageParameterPatch(effectiveModel, config, true), ...imageAdjustmentParameterPatch(effectiveModel, config) }
         : config;
-    const baseCount = resolveImageGenerationCount(effectiveModel, normalized, config.channelMode === "remote");
-    const resultsPerInvocation = effectiveModel && config.channelMode !== "remote"
+    const baseCount = resolveImageGenerationCount(effectiveModel, normalized, false);
+    const resultsPerInvocation = effectiveModel
         ? Math.max(1, selectImageModelParameters(effectiveModel, normalized).resultsPerInvocation || 1)
         : 1;
     return { ...normalized, count: String(baseCount * resultsPerInvocation) };
@@ -516,7 +515,7 @@ export function getInputSummary(inputs: NodeGenerationInput[]) {
 export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | undefined, mode: CanvasNodeGenerationMode, context: { hasVideoInput?: boolean } = {}): AiConfig {
     return resolveCanvasGenerationDefaults({
         ...config,
-        model: config.channelMode === "remote" ? resolveActiveRemoteModel(node?.metadata?.model, mode) : resolveModelForCapability(config, node?.metadata?.model, mode),
+        model: resolveModelForCapability(config, node?.metadata?.model, mode),
         imageVariantId: node?.metadata?.imageVariantId ?? config.imageVariantId ?? "",
         imageOutputFormat: node?.metadata?.imageOutputFormat ?? config.imageOutputFormat ?? "",
         imageGifFrameCount: node?.metadata?.imageGifFrameCount ?? config.imageGifFrameCount ?? "",
@@ -609,28 +608,33 @@ export function hasResumableVideoTask(node: CanvasNodeData) {
     return node.type === CanvasNodeType.Video && !canvasVideoTaskSaveFailed(node) && Boolean(node.metadata?.videoTaskId) && !node.metadata?.taskReviewRequired && (node.metadata?.status === "loading" || node.metadata?.status === "error");
 }
 
-export function hasResumableAudioTask(node: CanvasNodeData) {
-    return node.type === CanvasNodeType.Audio && Boolean(node.metadata?.audioTaskId) && !node.metadata?.taskReviewRequired && (node.metadata?.status === "loading" || node.metadata?.status === "error");
+export function hasResumableAudioTask(_node: CanvasNodeData) {
+    // Pure-local desktop edition has no remote /api/v1 audio task server to resume interrupted sync tasks.
+    return false;
 }
 
 export function hasImageTaskIdentity(node: CanvasNodeData) {
     return Boolean(node.metadata?.imageTaskId) && !node.metadata?.videoTaskId;
 }
 
-export function hasResumableImageTask(node: CanvasNodeData) {
-    return hasImageTaskIdentity(node) && !node.metadata?.imageTaskRecoveryBlocked && !node.metadata?.taskReviewRequired && (node.metadata?.status === "loading" || node.metadata?.status === "error");
+export function hasResumableImageTask(_node: CanvasNodeData) {
+    // Pure-local desktop edition runs image tasks directly against channels; interrupted runs must reset cleanly.
+    return false;
 }
 
 export function resetInterruptedGeneration(nodes: CanvasNodeData[]) {
     return nodes.map((sourceNode) => {
         const node = clearDuplicateCanvasImageBatchError(settleRestoredCanvasGeneration(sourceNode));
         return node.metadata?.status === "loading"
-            ? hasResumableVideoTask(node) || hasResumableImageTask(node) || hasResumableAudioTask(node)
+            ? hasResumableVideoTask(node)
                 ? node
                 : {
                       ...node,
                       metadata: {
                           ...node.metadata,
+                          imageTaskId: undefined,
+                          audioTaskId: undefined,
+                          taskReviewRequired: undefined,
                           status: "error" as const,
                           errorDetails: i18n.t(node.type === CanvasNodeType.Text || node.type === CanvasNodeType.Audio ? "canvas.generation.outcomeUnknown" : "canvas.generation.interrupted"),
                           images: node.metadata.images?.map((image) => (image.status === "loading" ? { ...image, status: "error" as const, errorDetails: i18n.t("canvas.generation.interrupted") } : image)),

@@ -65,11 +65,20 @@ export async function readDesktopStateJson<T = unknown>(name: string): Promise<T
     }
 }
 
-export function mirrorDesktopAssistantState(key: string, value: unknown): Promise<void> {
-    if (!isDesktopStateMirrorAvailable() || typeof window.desktopApi?.writeAssistantState !== "function") {
-        return Promise.resolve();
+function hasPersistedCanvasProjects(parsed: unknown): boolean {
+    if (!parsed || typeof parsed !== "object") return false;
+    const state = (parsed as { state?: Record<string, unknown> }).state;
+    if (!state || typeof state !== "object") return false;
+    if (state.storageLayout === "per-project-v2" && Array.isArray(state.projectIds) && state.projectIds.length > 0) {
+        return true;
     }
-    return trackWrite(window.desktopApi.writeAssistantState(key, value).catch(() => undefined)).then(() => undefined);
+    if (Array.isArray(state.projects) && state.projects.length > 0) {
+        return true;
+    }
+    if (Array.isArray(state.deletedProjects) && state.deletedProjects.length > 0) {
+        return true;
+    }
+    return false;
 }
 
 function collectPreferenceSnapshot(): Record<string, string> {
@@ -227,31 +236,25 @@ export async function restoreDesktopStateBeforeBoot(): Promise<void> {
     const appStateStore = localforage.createInstance({ name: dbName, storeName: "app_state" });
     const genHistoryStore = localforage.createInstance({ name: dbName, storeName: "generation_history" });
     const promptStore = localforage.createInstance({ name: dbName, storeName: "local_prompt_library" });
-    const assistantStore = localforage.createInstance({ name: dbName, storeName: "canvas_assistant" });
 
     try {
         await Promise.all([
             appStateStore.ready(),
             genHistoryStore.ready(),
             promptStore.ready(),
-            assistantStore.ready(),
         ]);
     } catch {
         return;
     }
 
-    // 1. Restore canvas projects & deleted markers if empty
+    // 1. Restore canvas projects & deleted markers if empty (per-project-v2 aware)
     try {
         const rawCanvas = await appStateStore.getItem<string>("infinite-canvas:canvas_store");
         let needsCanvasRestore = !rawCanvas;
         if (rawCanvas) {
             try {
                 const parsed = JSON.parse(rawCanvas);
-                const projects = parsed?.state?.projects;
-                const deleted = parsed?.state?.deletedProjects;
-                if ((!Array.isArray(projects) || projects.length === 0) && (!Array.isArray(deleted) || deleted.length === 0)) {
-                    needsCanvasRestore = true;
-                }
+                needsCanvasRestore = !hasPersistedCanvasProjects(parsed);
             } catch {
                 needsCanvasRestore = false;
             }
@@ -261,15 +264,21 @@ export async function restoreDesktopStateBeforeBoot(): Promise<void> {
                 api.listProjectBackupJsons().catch(() => []),
                 readDesktopStateJson<Array<{ id: string; deletedAt: string }>>("deleted-projects"),
             ]);
-            const validBackups = Array.isArray(backups) ? backups : [];
+            const validBackups = (Array.isArray(backups) ? backups : []).filter(
+                (p): p is { id: string } & Record<string, unknown> =>
+                    Boolean(p && typeof p === "object" && typeof (p as { id?: unknown }).id === "string" && (p as { id: string }).id.trim()),
+            );
             const validDeleted = Array.isArray(deleted) ? deleted : [];
             if (validBackups.length > 0 || validDeleted.length > 0) {
                 const projectVersions: Record<string, number> = {};
-                for (const p of validBackups) {
-                    if (p && typeof p === "object" && typeof (p as { id?: unknown }).id === "string") {
-                        projectVersions[(p as { id: string }).id] = 1;
-                    }
-                }
+                const projectIds: string[] = [];
+                await Promise.all(
+                    validBackups.map(async (p) => {
+                        projectIds.push(p.id);
+                        projectVersions[p.id] = 1;
+                        await appStateStore.setItem(`infinite-canvas:canvas_store:project:${p.id}`, JSON.stringify(p));
+                    }),
+                );
                 for (const d of validDeleted) {
                     if (d && typeof d.id === "string" && projectVersions[d.id] === undefined) {
                         projectVersions[d.id] = 1;
@@ -280,7 +289,9 @@ export async function restoreDesktopStateBeforeBoot(): Promise<void> {
                     JSON.stringify({
                         version: 1,
                         state: {
-                            projects: validBackups,
+                            storageLayout: "per-project-v2",
+                            projectIds,
+                            projects: [],
                             deletedProjects: validDeleted,
                             projectVersions,
                         },
@@ -350,21 +361,6 @@ export async function restoreDesktopStateBeforeBoot(): Promise<void> {
     } catch {
         // Ignore prompt pre-restore error
     }
-
-    // 6. Restore canvas assistant sessions if empty
-    try {
-        const existingAssistantKeys = await assistantStore.keys();
-        if (existingAssistantKeys.length === 0 && typeof api.listAssistantStates === "function") {
-            const entries = await api.listAssistantStates().catch(() => []);
-            for (const entry of Array.isArray(entries) ? entries : []) {
-                if (entry && typeof entry.key === "string") {
-                    await assistantStore.setItem(entry.key, entry.value);
-                }
-            }
-        }
-    } catch {
-        // Ignore assistant pre-restore error
-    }
 }
 
 export async function seedMissingDesktopStateFilesFromExistingDb(): Promise<void> {
@@ -382,13 +378,13 @@ export async function seedMissingDesktopStateFilesFromExistingDb(): Promise<void
             }
         }
 
-        // Seed project JSONs & deleted-projects if missing on disk
+        // Seed project JSONs & deleted-projects if missing on disk (supports both v1 and per-project-v2)
         const appStateStore = localforage.createInstance({ name: dbName, storeName: "app_state" });
         await appStateStore.ready();
         const rawCanvas = await appStateStore.getItem<string>("infinite-canvas:canvas_store");
         if (rawCanvas) {
             const parsed = JSON.parse(rawCanvas);
-            const projects = Array.isArray(parsed?.state?.projects) ? parsed.state.projects : [];
+            const isV2 = parsed?.state?.storageLayout === "per-project-v2" && Array.isArray(parsed?.state?.projectIds);
             const deleted = Array.isArray(parsed?.state?.deletedProjects) ? parsed.state.deletedProjects : [];
             const existingBackups = await api.listProjectBackupJsons().catch(() => []);
             const existingIds = new Set(
@@ -396,9 +392,26 @@ export async function seedMissingDesktopStateFilesFromExistingDb(): Promise<void
                     .map((p) => (p && typeof p === "object" ? (p as { id?: unknown }).id : null))
                     .filter((id): id is string => typeof id === "string"),
             );
-            for (const proj of projects) {
-                if (proj && typeof proj.id === "string" && !existingIds.has(proj.id)) {
-                    await api.saveProjectBackupJson(proj).catch(() => undefined);
+            if (isV2) {
+                for (const rawId of parsed.state.projectIds as unknown[]) {
+                    if (typeof rawId !== "string" || !rawId || existingIds.has(rawId)) continue;
+                    const rawProj = await appStateStore.getItem<string>(`infinite-canvas:canvas_store:project:${rawId}`);
+                    if (!rawProj) continue;
+                    try {
+                        const proj = JSON.parse(rawProj);
+                        if (proj && typeof proj.id === "string") {
+                            await api.saveProjectBackupJson(proj).catch(() => undefined);
+                        }
+                    } catch {
+                        // Skip malformed project entry
+                    }
+                }
+            } else {
+                const projects = Array.isArray(parsed?.state?.projects) ? parsed.state.projects : [];
+                for (const proj of projects) {
+                    if (proj && typeof proj.id === "string" && !existingIds.has(proj.id)) {
+                        await api.saveProjectBackupJson(proj).catch(() => undefined);
+                    }
                 }
             }
             if (deleted.length > 0 && !(await readDesktopStateJson("deleted-projects"))) {
@@ -441,18 +454,6 @@ export async function seedMissingDesktopStateFilesFromExistingDb(): Promise<void
                         plugins: parsedPlugins.state.plugins,
                     });
                 }
-            }
-        }
-
-        // Seed assistant sessions
-        if (typeof api.listAssistantStates === "function") {
-            const existingAssistant = await api.listAssistantStates().catch(() => []);
-            if (!Array.isArray(existingAssistant) || existingAssistant.length === 0) {
-                const assistantStore = localforage.createInstance({ name: dbName, storeName: "canvas_assistant" });
-                await assistantStore.ready();
-                await assistantStore.iterate<unknown, void>((value, key) => {
-                    void mirrorDesktopAssistantState(key, value);
-                });
             }
         }
     } catch {

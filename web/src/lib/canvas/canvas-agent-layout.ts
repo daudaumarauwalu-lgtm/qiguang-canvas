@@ -1,3 +1,4 @@
+import dagre from "@dagrejs/dagre";
 import { nanoid } from "nanoid";
 
 import type { CanvasAgentOp, CanvasAgentSnapshot } from "./canvas-agent-ops";
@@ -127,6 +128,66 @@ export function agentCanvasGenerationSize(aspectRatio: unknown, nodeType: Canvas
     return ratio >= 1 ? { width: 480, height: Math.round(480 / ratio) } : { width: Math.round(480 * ratio), height: 480 };
 }
 
+/**
+ * Compute Sugiyama DAG rank columns and crossing-minimized vertical ordering via `@dagrejs/dagre`,
+ * returning left-aligned rank columns ordered left-to-right.
+ */
+function computeDagreRankColumns(
+    nodes: ReadonlyArray<{ id: string; width: number; height: number; orderTieBreaker: number }>,
+    edges: ReadonlyArray<{ from: string; to: string }>,
+    hGap: number,
+    vGap: number,
+): string[][] {
+    const g = new dagre.graphlib.Graph({ multigraph: false, compound: false });
+    g.setGraph({ rankdir: "LR", ranksep: hGap, nodesep: vGap, acyclicer: "greedy", ranker: "network-simplex" });
+    g.setDefaultEdgeLabel(() => ({}));
+
+    const tieById = new Map<string, number>();
+    for (const node of nodes) {
+        tieById.set(node.id, node.orderTieBreaker);
+        g.setNode(node.id, { width: node.width, height: node.height });
+    }
+    for (const edge of edges) {
+        if (edge.from !== edge.to && g.hasNode(edge.from) && g.hasNode(edge.to)) {
+            g.setEdge(edge.from, edge.to);
+        }
+    }
+
+    dagre.layout(g);
+
+    // Group nodes into discrete rank columns by Dagre's rank center X (within 1px tolerance).
+    const placed = nodes.map((node) => {
+        const layoutNode = g.node(node.id);
+        return {
+            id: node.id,
+            centerX: layoutNode ? layoutNode.x : 0,
+            centerY: layoutNode ? layoutNode.y : 0,
+            tie: tieById.get(node.id) ?? 0,
+        };
+    });
+    placed.sort((a, b) => a.centerX - b.centerX || a.tie - b.tie);
+
+    const columns: Array<{ centerX: number; items: typeof placed }> = [];
+    for (const item of placed) {
+        const last = columns.at(-1);
+        if (last && Math.abs(item.centerX - last.centerX) <= 1) {
+            last.items.push(item);
+        } else {
+            columns.push({ centerX: item.centerX, items: [item] });
+        }
+    }
+
+    // Preserve declaration/original Y order in the root rank; use Dagre's crossing-minimized Y in downstream ranks.
+    return columns.map((col, colIdx) => {
+        if (colIdx === 0) {
+            col.items.sort((a, b) => a.tie - b.tie);
+        } else {
+            col.items.sort((a, b) => a.centerY - b.centerY || a.tie - b.tie);
+        }
+        return col.items.map((item) => item.id);
+    });
+}
+
 /** Build batched create/connect/layout/run ops for a multi-node Agent workflow DAG. */
 export function buildAgentWorkflowOps(
     snapshot: Pick<CanvasAgentSnapshot, "nodes" | "connections" | "viewport">,
@@ -139,6 +200,7 @@ export function buildAgentWorkflowOps(
     const usedIds = new Set(virtualNodes.map((n) => n.id));
     const keyToId = new Map<string, string>();
     const itemByKey = new Map<string, AgentWorkflowNodeInput>();
+    const indexByKey = new Map<string, number>();
 
     items.forEach((item, index) => {
         const key = String(item.key || `step_${index + 1}`);
@@ -148,9 +210,9 @@ export function buildAgentWorkflowOps(
         usedIds.add(id);
         keyToId.set(key, id);
         itemByKey.set(key, { ...item, key });
+        indexByKey.set(key, index);
     });
 
-    // Collect normalized key -> upstream key dependencies from both `fromKeys` and `edges`.
     const upstreamKeysByKey = new Map<string, string[]>();
     for (const item of items) {
         const key = String(item.key || "");
@@ -165,22 +227,25 @@ export function buildAgentWorkflowOps(
         }
     }
 
-    // Topological order preserving original declaration order when possible.
-    const orderedKeys: string[] = [];
-    const visited = new Set<string>();
-    const visiting = new Set<string>();
-    const visit = (key: string) => {
-        if (visited.has(key)) return;
-        if (visiting.has(key)) return;
-        visiting.add(key);
-        for (const dep of upstreamKeysByKey.get(key) || []) {
-            visit(dep);
+    const sizeByKey = new Map<string, { width: number; height: number }>();
+    const dagreNodes: Array<{ id: string; width: number; height: number; orderTieBreaker: number }> = [];
+    const dagreEdges: Array<{ from: string; to: string }> = [];
+
+    for (const [key, item] of itemByKey.entries()) {
+        const nodeType: CanvasNodeTypeId = item.nodeType || "text";
+        const defaultSize = agentCanvasGenerationSize(item.aspectRatio || item.size, nodeType);
+        const width = Math.max(120, Math.round(item.width || defaultSize.width));
+        const height = Math.max(80, Math.round(item.height || defaultSize.height));
+        sizeByKey.set(key, { width, height });
+        dagreNodes.push({ id: key, width, height, orderTieBreaker: indexByKey.get(key) ?? 0 });
+        for (const depKey of upstreamKeysByKey.get(key) || []) {
+            dagreEdges.push({ from: depKey, to: key });
         }
-        visiting.delete(key);
-        visited.add(key);
-        orderedKeys.push(key);
-    };
-    for (const item of items) visit(String(item.key || ""));
+    }
+
+    const orderedKeys = dagreNodes.length
+        ? computeDagreRankColumns(dagreNodes, dagreEdges, safeGap, safeGap).flat()
+        : [];
 
     const rootBatchOriginX = virtualNodes.length
         ? Math.max(...virtualNodes.map((node) => node.position.x + node.size.width)) + safeGap
@@ -196,9 +261,7 @@ export function buildAgentWorkflowOps(
         const item = itemByKey.get(key)!;
         const nodeId = keyToId.get(key)!;
         const nodeType: CanvasNodeTypeId = item.nodeType || "text";
-        const defaultSize = agentCanvasGenerationSize(item.aspectRatio || item.size, nodeType);
-        const width = Math.max(120, Math.round(item.width || defaultSize.width));
-        const height = Math.max(80, Math.round(item.height || defaultSize.height));
+        const { width, height } = sizeByKey.get(key)!;
 
         const resolvedUpstreamIds: string[] = [];
         for (const depKey of upstreamKeysByKey.get(key) || []) {
@@ -285,7 +348,6 @@ export function buildAgentWorkflowOps(
         }
     }
 
-    // Handle any extra edges pointing between existing/created nodes where `to` was not in `items`
     for (const edge of input.edges || []) {
         const fromNodeId = keyToId.get(edge.from) || edge.from;
         const toNodeId = keyToId.get(edge.to) || edge.to;
@@ -306,8 +368,8 @@ export function buildAgentWorkflowOps(
 }
 
 /**
- * Tidy existing canvas nodes into clean left-to-right columns grouped by connected subgraphs,
- * eliminating overlaps while preserving topological flow direction.
+ * Tidy existing canvas nodes into clean left-to-right columns grouped by connected subgraphs
+ * using `@dagrejs/dagre` Sugiyama ranking and crossing minimization.
  */
 export function buildCanvasAutoLayoutOps(
     snapshot: Pick<CanvasAgentSnapshot, "nodes" | "connections">,
@@ -322,18 +384,12 @@ export function buildCanvasAutoLayoutOps(
     const targetIds = new Set(targets.map((n) => n.id));
     const nodeById = new Map(targets.map((n) => [n.id, n]));
 
-    const incoming = new Map<string, string[]>();
-    const outgoing = new Map<string, string[]>();
     const undirected = new Map<string, string[]>();
-    for (const id of targetIds) {
-        incoming.set(id, []);
-        outgoing.set(id, []);
-        undirected.set(id, []);
-    }
+    const validEdges: Array<{ from: string; to: string }> = [];
+    for (const id of targetIds) undirected.set(id, []);
     for (const conn of snapshot.connections) {
         if (!targetIds.has(conn.fromNodeId) || !targetIds.has(conn.toNodeId) || conn.fromNodeId === conn.toNodeId) continue;
-        outgoing.get(conn.fromNodeId)!.push(conn.toNodeId);
-        incoming.get(conn.toNodeId)!.push(conn.fromNodeId);
+        validEdges.push({ from: conn.fromNodeId, to: conn.toNodeId });
         undirected.get(conn.fromNodeId)!.push(conn.toNodeId);
         undirected.get(conn.toNodeId)!.push(conn.fromNodeId);
     }
@@ -365,52 +421,24 @@ export function buildCanvasAutoLayoutOps(
     const nextPos = new Map<string, { x: number; y: number }>();
 
     for (const comp of components) {
-        // Assign column rank using cycle-safe longest-path BFS/DFS.
-        const rank = new Map<string, number>();
-        const active = new Set<string>();
-        const computeRank = (id: string): number => {
-            if (rank.has(id)) return rank.get(id)!;
-            if (active.has(id)) return 0;
-            active.add(id);
-            let maxParent = -1;
-            for (const parent of incoming.get(id) || []) {
-                if (active.has(parent)) continue;
-                maxParent = Math.max(maxParent, computeRank(parent));
-            }
-            active.delete(id);
-            const r = maxParent + 1;
-            rank.set(id, r);
-            return r;
-        };
-        for (const id of comp) computeRank(id);
-
-        const maxRank = Math.max(0, ...Array.from(rank.values()));
-        const columns: string[][] = Array.from({ length: maxRank + 1 }, () => []);
-        for (const id of comp) {
-            columns[rank.get(id) || 0].push(id);
-        }
-
-        // Order column 0 by original y; subsequent columns by average upstream y.
-        const plannedY = new Map<string, number>();
-        columns[0].sort((a, b) => nodeById.get(a)!.position.y - nodeById.get(b)!.position.y);
+        const compSet = new Set(comp);
+        const compNodes = comp.map((id) => {
+            const node = nodeById.get(id)!;
+            return {
+                id,
+                width: Math.max(80, node.width || 340),
+                height: Math.max(60, node.height || 240),
+                orderTieBreaker: node.position.y,
+            };
+        });
+        const compEdges = validEdges.filter((e) => compSet.has(e.from) && compSet.has(e.to));
+        const columns = computeDagreRankColumns(compNodes, compEdges, hGap, vGap);
 
         let colX = baseX;
         let componentBottom = cursorY;
 
-        for (let colIdx = 0; colIdx < columns.length; colIdx += 1) {
-            const col = columns[colIdx];
+        for (const col of columns) {
             if (!col.length) continue;
-            if (colIdx > 0) {
-                col.sort((a, b) => {
-                    const avg = (id: string) => {
-                        const parents = (incoming.get(id) || []).filter((p) => plannedY.has(p));
-                        if (!parents.length) return nodeById.get(id)!.position.y;
-                        return parents.reduce((sum, p) => sum + plannedY.get(p)!, 0) / parents.length;
-                    };
-                    return avg(a) - avg(b) || nodeById.get(a)!.position.y - nodeById.get(b)!.position.y;
-                });
-            }
-
             let y = cursorY;
             let maxWidth = 0;
             for (const id of col) {
@@ -418,7 +446,6 @@ export function buildCanvasAutoLayoutOps(
                 const w = Math.max(80, node.width || 340);
                 const h = Math.max(60, node.height || 240);
                 nextPos.set(id, { x: Math.round(colX), y: Math.round(y) });
-                plannedY.set(id, y);
                 maxWidth = Math.max(maxWidth, w);
                 y += h + vGap;
             }

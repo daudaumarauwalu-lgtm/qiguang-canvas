@@ -1,6 +1,5 @@
 import type { CanvasConnection, CanvasGroupColor, CanvasNodeData, ViewportTransform } from "@/types/canvas";
 import type { CanvasPromptDocument } from "@/types/canvas-prompt";
-import type { CanvasEditOrder } from "@/lib/canvas/canvas-edit-order";
 
 export const CANVAS_CLOUD_LEGACY_SCHEMA_VERSION = 1 as const;
 export const CANVAS_CLOUD_SCHEMA_VERSION = 2 as const;
@@ -171,7 +170,6 @@ export type CanvasCloudDocumentV1 = {
 
 export type CanvasCloudDocumentV2 = {
     sharedText?: { version: 1; state: string };
-    editOrder?: CanvasEditOrder;
     schemaVersion: typeof CANVAS_CLOUD_SCHEMA_VERSION;
     canvas: { backgroundMode: CanvasCloudBackgroundMode; showImageInfo: boolean; viewport: ViewportTransform; recentEditedNodeIds: string[] };
     nodes: CanvasCloudNodeV1[];
@@ -183,7 +181,6 @@ export type CanvasCloudDocument = CanvasCloudDocumentV2;
 
 export type CanvasCloudLocalSnapshot = {
     sharedText?: { version: 1; state: string };
-    editOrder?: CanvasEditOrder;
     title: string;
     backgroundMode: CanvasCloudBackgroundMode;
     showImageInfo: boolean;

@@ -311,7 +311,6 @@ async function migrateDataDirAsync(sourceDir, targetDir, options = {}) {
         "projects",
         "media",
         "state",
-        "assistant",
         "agent-exports",
         path.join("browser-storage", "IndexedDB"),
         path.join("browser-storage", "Local Storage"),
@@ -431,7 +430,6 @@ function migrateDataDirOnStartup(sourceDir, targetDir) {
         "projects",
         "media",
         "state",
-        "assistant",
         "agent-exports",
         path.join("browser-storage", "IndexedDB"),
         path.join("browser-storage", "Local Storage"),
@@ -461,7 +459,6 @@ function ensureInitialConfigFiles(dataDir, bundledRoot) {
     const projectsDir = ensureDir(path.join(dataDir, "projects"));
     const mediaDir = ensureDir(path.join(dataDir, "media"));
     const stateDir = ensureDir(path.join(dataDir, "state"));
-    const assistantDir = ensureDir(path.join(dataDir, "assistant"));
     const agentExportsDir = ensureDir(path.join(dataDir, "agent-exports"));
 
     const channelsFile = path.join(configDir, "channels-config.json");
@@ -506,7 +503,6 @@ function ensureInitialConfigFiles(dataDir, bundledRoot) {
         projectsDir,
         mediaDir,
         stateDir,
-        assistantDir,
         agentExportsDir,
         channelsFile,
         updateFile,

@@ -20,7 +20,6 @@ async function bundleCjs(entryRelPath) {
         alias: {
             "@": path.resolve("web/src"),
             "#canvas-database-scope": path.resolve("web/src/lib/canvas-database-scope.ts"),
-            "#platform-api-url": path.resolve("web/src/services/api/platform-api-url.ts"),
         },
         define: {
             __APP_VERSION__: '"v1.0.0"',

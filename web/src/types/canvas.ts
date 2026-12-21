@@ -1,4 +1,9 @@
-import type { GenerationBilling } from "@/services/api/platform-generation-billing";
+export type GenerationBilling = {
+    status: "reserved" | "settled";
+    reservedCredits: number;
+    consumedCredits: number;
+    refundedCredits: number;
+};
 import type { CanvasPromptDocument } from "@/types/canvas-prompt";
 export type Position = {
     x: number;

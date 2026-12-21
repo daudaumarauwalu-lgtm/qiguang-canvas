@@ -60,7 +60,6 @@ export async function prepareCanvasImageEdit(
     sharedContext?: PreparedCanvasImageEditContext,
 ) {
     let ownedContext: PreparedCanvasImageEditContext | undefined;
-    let stage = "preview";
     try {
         const ctx = sharedContext || (ownedContext = await openCanvasImageEditContext(node, scope, signal));
         const preview = await renderLocalImage(ctx.decoded.image, ctx.decoded.width, ctx.decoded.height, transform, 1600);
@@ -68,16 +67,8 @@ export async function prepareCanvasImageEdit(
         const width = node.metadata?.naturalWidth, height = node.metadata?.naturalHeight;
         const dimensions = width && height ? localImageDimensions(width, height, transform) : undefined;
         const record = historyFor(history);
-        stage = "local_write";
         const image = await storeCanvasLocalImage({ scope, preview: preview.blob, recipe: { kind: "image", source: ctx.source, transform: structuredClone(transform) }, width: dimensions?.width, height: dimensions?.height, history: record }, signal);
         return { image, historyId: record.id };
-    } catch (error) {
-        if (!signal.aborted && !scope.startsWith("local:")) {
-            const { reportCanvasDiagnostic, canvasDiagnosticErrorCode } = await import("./canvas-change-diagnostics");
-            const separator = scope.indexOf(":");
-            reportCanvasDiagnostic({ ownerId: scope.slice(0, separator), localProjectId: scope.slice(separator + 1), category: "media", event: "local_image_result_failed", stage, code: canvasDiagnosticErrorCode(error), outcome: "failed" });
-        }
-        throw error;
     } finally { ownedContext?.release(); }
 }
 

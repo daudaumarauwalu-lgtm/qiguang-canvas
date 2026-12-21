@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { nanoid } from "nanoid";
 import { savePromptLibraryItem, deletePromptLibraryItem, writeSystemPrompt, listSystemPrompts, type PromptLibraryItem } from "@/services/api/prompt-library";
-import { PlatformHttpError } from "@/services/api/platform-http-error";
 import { preservePromptLibraryDraft, clearSavedPromptLibraryDraft, forkPromptLibraryDraft, enqueuePromptLibraryDraftWrite, type PromptLibraryDraft, type PromptLibraryPendingWrite } from "@/services/prompt-library-draft";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -113,11 +112,7 @@ export function usePromptLibraryEntry({ item, initialDraft, accountId, editing, 
             } else {
                 sent = true;
                 if (!operation.deleted) {
-                    try {
-                        await deletePromptLibraryItem(operation.item, owner.current, controller.current.signal);
-                    } catch (cause) {
-                        if (!(cause instanceof PlatformHttpError) || cause.status !== 404) throw cause;
-                    }
+                    await deletePromptLibraryItem(operation.item, owner.current, controller.current.signal);
                 }
                 confirmed = { ...operation, deleted: true };
                 if (!canWrite()) return;
@@ -131,43 +126,11 @@ export function usePromptLibraryEntry({ item, initialDraft, accountId, editing, 
                 onRemoved(acknowledged.item);
             }
         } catch (cause) {
-            // Only a rejected UPDATE proves the old record is absent. Network
-            // uncertainty, deletes, validation and revision conflicts never fork.
-            if (!confirmed && operation.kind === "save" && operation.item.source !== "system" && operation.base && cause instanceof PlatformHttpError && cause.status === 404 && editable()) {
-                const source = current.current;
-                const next: PromptLibraryDraft = { editorId: source.editorId || source.item.id, item: { ...source.item, id: nanoid(), revision: "" }, base: null };
-                update(next);
-                try {
-                    await enqueue(() => valid() ? forkPromptLibraryDraft(owner.current, source, next) : Promise.resolve());
-                    if (!valid()) return;
-                    // Typing may have continued during IndexedDB's transaction.
-                    update({ ...next, item: { ...next.item, title: current.current.item.title, content: current.current.item.content } });
-                    await persist(current.current);
-                    recovered = true;
-                    setError(""); setConflict(false);
-                    return;
-                } catch {
-                    if (valid()) {
-                        update({ ...source, item: { ...source.item, title: current.current.item.title, content: current.current.item.content } });
-                        await persist(current.current).catch(() => {});
-                    }
-                    if (editable()) setError("本机草稿暂时无法恢复，编辑已保留");
-                    return;
-                }
-            }
             if (confirmed && valid()) update({ ...current.current, pendingWrite: confirmed });
-            // These input-validation responses occur before repository writes.
-            // Editing the rejected text is safe; retrying its exact invalid
-            // snapshot forever would prevent the user from fixing it.
-            if (!confirmed && cause instanceof PlatformHttpError && [400, 413, 422].includes(cause.status || 0) && valid()) {
-                const { pendingWrite: _pending, ...local } = current.current;
-                update(local);
-                await persist(local).catch(() => {});
-            }
             if (editable()) {
-                setError(confirmed ? (confirmed.kind !== "delete" ? "云端已保存，本机草稿清理失败，请重试" : "云端已删除，本机草稿清理失败，请重试")
-                    : cause instanceof PlatformHttpError ? cause.message : sent ? pendingMessage(operation) : "本机草稿保存失败，请保留编辑后重试");
-                setConflict(cause instanceof PlatformHttpError && (cause.status === 409 || cause.status === 404));
+                setError(confirmed ? (confirmed.kind !== "delete" ? "已保存，本机草稿清理失败，请重试" : "已删除，本机草稿清理失败，请重试")
+                    : cause instanceof Error ? cause.message : sent ? pendingMessage(operation) : "本机草稿保存失败，请保留编辑后重试");
+                setConflict(false);
             }
         } finally {
             // No network attempt occurred: this remains a normal local edit.
