@@ -6,12 +6,12 @@ import { getCanvasPageMedia, getCanvasPageMediaUrl } from "./canvas-page-persist
 import { nanoid } from "nanoid";
 import i18n from "@/i18n";
 import { withLocalProxy } from "@/stores/use-config-store";
-import { inspectMediaBlob, isMediaValidationError, mediaBlobFingerprint } from "./media-file-validation";
+import { inspectMediaBlob, mediaBlobFingerprint } from "./media-file-validation";
 import { dataUrlToFile, readFileAsDataUrl } from "@/lib/image-utils";
 import { invalidateMediaPreview, primeMediaPreview } from "./media-preview-cache";
 import { canvasCloudMediaContentPathForStorageKey } from "./canvas-cloud-media-identity";
 import { isCanvasLocalImageKey, localImageDependencies, type LocalImageResult } from "@/lib/canvas/canvas-local-image-result";
-import { downloadMediaBlobSegmented, SegmentedDownloadHttpError, SegmentedDownloadTimeoutError } from "./segmented-media-download";
+import { downloadMediaBlobSegmented, SegmentedDownloadHttpError, SegmentedDownloadTimeoutError, type SegmentedDownloadProgress } from "./segmented-media-download";
 import {
     deleteDesktopMediaFiles,
     findDesktopMediaByHash,
@@ -56,12 +56,17 @@ function cacheObjectUrl(storageKey: string, url: string) {
     return url;
 }
 const IMAGE_DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
-export const IMAGE_REMOTE_LOAD_TIMEOUT_MS = 10 * 60_000;
 const IMAGE_DECODE_TIMEOUT_MS = 10_000;
 const IMAGE_RESPONSE_ERROR = "ImageResponseError";
 const IMAGE_TIMEOUT_ERROR = "ImageTimeoutError";
+const IMAGE_NETWORK_ERROR = "ImageNetworkError";
 
-type ImageReadOptions = { signal?: AbortSignal; generatedDimensions?: { width: number; height: number } };
+type ImageReadOptions = {
+    signal?: AbortSignal;
+    generatedDimensions?: { width: number; height: number };
+    onProgress?: (progress: SegmentedDownloadProgress) => void;
+    crossOrigin?: "anonymous";
+};
 
 export type ImmediateGeneratedImagePrepared = {
     uploaded: UploadedImage;
@@ -97,7 +102,15 @@ export async function prepareImmediateGeneratedImage(
     let meta: { width: number; height: number } | null = null;
     if (typeof window !== "undefined" && !options?.generatedDimensions) {
         try {
-            meta = await readImageUrlMeta(withLocalProxy(remoteUrl), { signal: options?.signal }, options?.probeTimeoutMs ?? 900);
+            const proxiedUrl = withLocalProxy(remoteUrl);
+            meta = await readImageUrlMeta(
+                proxiedUrl,
+                {
+                    signal: options?.signal,
+                    ...(proxiedUrl !== remoteUrl ? { crossOrigin: "anonymous" as const } : {}),
+                },
+                options?.probeTimeoutMs ?? 900,
+            );
         } catch {
             throwIfAborted(options?.signal);
             meta = null;
@@ -123,16 +136,7 @@ export async function prepareImmediateGeneratedImage(
 
 export async function uploadImage(input: string | Blob, options?: ImageReadOptions): Promise<UploadedImage> {
     if (typeof input !== "string") return storeImage(input, options);
-
-    let blob: Blob;
-    try {
-        blob = await fetchImageBlob(input, options);
-    } catch (error) {
-        if (options?.signal?.aborted || isNamedError(error, IMAGE_RESPONSE_ERROR) || isNamedError(error, IMAGE_TIMEOUT_ERROR) || isMediaValidationError(error) || !/^https?:\/\//i.test(input)) throw error;
-        const meta = await readImageUrlMeta(input, options, IMAGE_REMOTE_LOAD_TIMEOUT_MS);
-        if (!meta) throw error;
-        return { url: input, width: meta.width, height: meta.height, bytes: 0, mimeType: "" };
-    }
+    const blob = await fetchImageBlob(input, options);
     return storeImage(blob, options);
 }
 
@@ -243,14 +247,22 @@ async function fetchImageBlob(url: string, options?: ImageReadOptions) {
         try {
             return await downloadMediaBlobSegmented(withLocalProxy(url), {
                 signal: options?.signal,
+                onProgress: options?.onProgress,
                 chunkTimeoutMs: Math.min(IMAGE_DOWNLOAD_TIMEOUT_MS, 60_000),
                 fallbackStreamTimeoutMs: IMAGE_DOWNLOAD_TIMEOUT_MS,
             });
         } catch (error) {
             if (options?.signal?.aborted) throw abortReason(options.signal);
-            if (error instanceof SegmentedDownloadTimeoutError) throw namedError(IMAGE_TIMEOUT_ERROR);
-            if (error instanceof SegmentedDownloadHttpError) throw namedError(IMAGE_RESPONSE_ERROR);
-            throw error;
+            if (error instanceof SegmentedDownloadTimeoutError) {
+                throw namedError(IMAGE_TIMEOUT_ERROR, "原图下载超时，请检查网络后重试");
+            }
+            if (error instanceof SegmentedDownloadHttpError) {
+                throw Object.assign(
+                    namedError(IMAGE_RESPONSE_ERROR, `原图下载失败（HTTP ${error.status}）`),
+                    { status: error.status },
+                );
+            }
+            throw namedError(IMAGE_NETWORK_ERROR, "原图下载失败：网络或跨域限制", error);
         }
     }
     const controller = new AbortController();
@@ -264,10 +276,15 @@ async function fetchImageBlob(url: string, options?: ImageReadOptions) {
     }, IMAGE_DOWNLOAD_TIMEOUT_MS);
     try {
         const response = await fetch(withLocalProxy(url), { signal: controller.signal });
-        if (!response.ok) throw namedError(IMAGE_RESPONSE_ERROR);
+        if (!response.ok) {
+            throw Object.assign(
+                namedError(IMAGE_RESPONSE_ERROR, `原图下载失败（HTTP ${response.status}）`),
+                { status: response.status },
+            );
+        }
         return await response.blob();
     } catch (error) {
-        if (timedOut) throw namedError(IMAGE_TIMEOUT_ERROR);
+        if (timedOut) throw namedError(IMAGE_TIMEOUT_ERROR, "原图下载超时，请检查网络后重试");
         if (options?.signal?.aborted) throw abortReason(options.signal);
         throw error;
     } finally {
@@ -291,6 +308,11 @@ export function readImageUrlMeta(url: string, options?: ImageReadOptions, timeou
             if (image) {
                 image.onload = null;
                 image.onerror = null;
+                if (!value) {
+                    // Cancel in-flight network transfer when a short dimension probe times out or fails
+                    image.removeAttribute("src");
+                    image.src = "";
+                }
             }
             resolve(value);
         };
@@ -302,12 +324,14 @@ export function readImageUrlMeta(url: string, options?: ImageReadOptions, timeou
                 image.onload = null;
                 image.onerror = null;
                 image.removeAttribute("src");
+                image.src = "";
             }
             reject(abortReason(options!.signal!));
         };
         try {
             image = new Image();
             const currentImage = image;
+            if (options?.crossOrigin) currentImage.crossOrigin = options.crossOrigin;
             timer = window.setTimeout(() => finish(null), timeoutMs);
             options?.signal?.addEventListener("abort", abort, { once: true });
             currentImage.onload = () => finish(currentImage.naturalWidth && currentImage.naturalHeight ? { width: currentImage.naturalWidth, height: currentImage.naturalHeight } : null);
@@ -319,14 +343,10 @@ export function readImageUrlMeta(url: string, options?: ImageReadOptions, timeou
     });
 }
 
-function namedError(name: string) {
-    const error = new Error(i18n.t("common.imageReadFailed"));
+function namedError(name: string, message = i18n.t("common.imageReadFailed"), cause?: unknown) {
+    const error = cause !== undefined ? new Error(message, { cause }) : new Error(message);
     error.name = name;
     return error;
-}
-
-function isNamedError(error: unknown, name: string) {
-    return error instanceof Error && error.name === name;
 }
 
 function abortReason(signal: AbortSignal) {

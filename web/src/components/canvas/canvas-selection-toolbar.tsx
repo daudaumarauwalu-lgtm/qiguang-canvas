@@ -1,5 +1,5 @@
-import { CONNECTION_HANDLE_GEOMETRY } from "./canvas-connection-handles-geometry";
-import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
+import { CONNECTION_HANDLE_GEOMETRY, isPrimaryConnectionButton } from "./canvas-connection-handles-geometry";
+import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { Download, Group, Plus, Ungroup } from "lucide-react";
 import { Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
@@ -37,6 +37,13 @@ export function getCanvasSelectionConnectionHandlePosition({ left, top, width, h
     };
 }
 
+export function getCanvasSelectionConnectionHandleHitSize(zoom = 1) {
+    const visualSize = CONNECTION_HANDLE_GEOMETRY.hitWidth * zoom;
+    const distanceFromNodes = SELECTION_PAD + (CONNECTION_HANDLE_GEOMETRY.anchorRadius + CONNECTION_HANDLE_GEOMETRY.visibleGap) * zoom;
+    const maxNonOverlapping = Math.max(visualSize, (distanceFromNodes - 2) * 2);
+    return Math.min(maxNonOverlapping, Math.max(44, visualSize + 16));
+}
+
 export function CanvasSelectionToolbar({
     nodes,
     viewport,
@@ -68,7 +75,7 @@ export function CanvasSelectionToolbar({
     onArrange: (arrangement: CanvasNodeArrangement) => void;
     onGroup: () => void;
     onUngroup: () => void;
-    onBatchConnectStart?: (event: ReactPointerEvent<HTMLButtonElement>, sourceIds: string[], anchor: { x: number; y: number }) => void;
+    onBatchConnectStart?: (event: ReactMouseEvent<HTMLButtonElement> | ReactPointerEvent<HTMLButtonElement>, sourceIds: string[], anchor: { x: number; y: number }) => void;
 }) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -82,6 +89,7 @@ export function CanvasSelectionToolbar({
     const showActions = showToolbar && (canArrange || canDownload || canGroup || canUngroup);
     const showBatchHandle = showToolbar && batchSourceIds.length > 0 && Boolean(onBatchConnectStart);
     const batchHandlePosition = getCanvasSelectionConnectionHandlePosition({ left, top, width, height, zoom: viewport.k });
+    const batchHandleHitSize = getCanvasSelectionConnectionHandleHitSize(viewport.k);
     const toolbarPosition = getCanvasSelectionToolbarPosition({ left, top, width, actionCount: Number(canArrange) + Number(canDownload) + Number(canGroup) + Number(canUngroup), viewportSize });
 
     return (
@@ -107,25 +115,36 @@ export function CanvasSelectionToolbar({
                 <button
                     type="button"
                     data-canvas-selection-connection-handle
-                    className="absolute grid cursor-crosshair place-items-center border-0 bg-transparent p-0"
-                    style={{ ...batchHandlePosition, width: CONNECTION_HANDLE_GEOMETRY.hitWidth, height: CONNECTION_HANDLE_GEOMETRY.hitHeight, borderRadius: "50%", transform: `translate(-50%, -50%) scale(${viewport.k})`, zIndex: APP_LAYERS.selection, touchAction: "none" }}
+                    className="group/batch-handle absolute grid cursor-crosshair place-items-center border-0 bg-transparent p-0 focus-visible:outline-none"
+                    style={{ ...batchHandlePosition, width: batchHandleHitSize, height: batchHandleHitSize, borderRadius: "50%", transform: "translate(-50%, -50%)", zIndex: APP_LAYERS.selection, touchAction: "none" }}
                     aria-label={`从选中的 ${batchSourceIds.length} 个节点创建连线`}
                     onPointerDown={(event) => {
-                        event.preventDefault();
                         event.stopPropagation();
-                        if (event.button !== 0) return;
-                        event.currentTarget.setPointerCapture?.(event.pointerId);
+                        // Touch does not synthesize the mouse events that start the desktop path.
+                        if (event.pointerType !== "touch" || !isPrimaryConnectionButton(event.button)) return;
+                        event.preventDefault();
                         onBatchConnectStart?.(event, batchSourceIds, { x: bounds.right, y: (bounds.top + bounds.bottom) / 2 });
                     }}
-                    onMouseDown={(event) => { event.preventDefault(); event.stopPropagation(); }}
+                    onMouseDown={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (!isPrimaryConnectionButton(event.button)) return;
+                        onBatchConnectStart?.(event, batchSourceIds, { x: bounds.right, y: (bounds.top + bounds.bottom) / 2 });
+                    }}
                     onClick={(event) => event.stopPropagation()}
+                    onDoubleClick={(event) => event.stopPropagation()}
                     onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); }}
                 >
                     <span
-                        className="grid place-items-center rounded-full border-2 shadow-[0_4px_14px_rgba(0,0,0,.16)] backdrop-blur-sm"
-                        style={{ width: CONNECTION_HANDLE_GEOMETRY.visualDiameter, height: CONNECTION_HANDLE_GEOMETRY.visualDiameter, background: theme.toolbar.panel, borderColor: theme.canvas.selectionStroke, color: theme.canvas.selectionStroke }}
+                        className="pointer-events-none grid place-items-center"
+                        style={{ transform: `scale(${viewport.k})` }}
                     >
-                        <Plus aria-hidden size={CONNECTION_HANDLE_GEOMETRY.plusSize} strokeWidth={2.4} />
+                        <span
+                            className="grid place-items-center rounded-full border-2 shadow-[0_4px_14px_rgba(0,0,0,.16)] backdrop-blur-sm transition-transform duration-150 group-hover/batch-handle:scale-110"
+                            style={{ width: CONNECTION_HANDLE_GEOMETRY.visualDiameter, height: CONNECTION_HANDLE_GEOMETRY.visualDiameter, background: theme.toolbar.panel, borderColor: theme.canvas.selectionStroke, color: theme.canvas.selectionStroke }}
+                        >
+                            <Plus aria-hidden size={CONNECTION_HANDLE_GEOMETRY.plusSize} strokeWidth={2.4} />
+                        </span>
                     </span>
                 </button>
             ) : null}

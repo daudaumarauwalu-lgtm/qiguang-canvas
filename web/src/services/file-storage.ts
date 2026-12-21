@@ -235,9 +235,9 @@ async function fetchMediaBlob(url: string, signal?: AbortSignal, onProgress?: (p
             throw new Error(`媒体下载失败（HTTP ${error.status}）`);
         }
         if (error instanceof SegmentedDownloadTimeoutError) {
-            throw mediaFetchAccessError(error);
+            throw mediaFetchAccessError(error, "媒体下载超时，请检查网络后重试");
         }
-        throw mediaFetchAccessError(error);
+        throw mediaFetchAccessError(error, "媒体下载失败：网络或跨域限制");
     }
 }
 
@@ -299,8 +299,8 @@ function invalidMediaStoreError() {
     return error;
 }
 
-function mediaFetchAccessError(cause: unknown) {
-    const error = new Error("媒体下载失败，请重试", { cause });
+function mediaFetchAccessError(cause: unknown, message = "媒体下载失败，请重试") {
+    const error = new Error(message, { cause });
     error.name = MEDIA_FETCH_ACCESS_ERROR;
     return error;
 }

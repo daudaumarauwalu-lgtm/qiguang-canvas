@@ -2060,7 +2060,7 @@ function InfiniteCanvasPage({ viewportSession }: { viewportSession: CanvasViewpo
                     backgroundOverlay={<HanakoLeavesOverlay enabled={colorTheme === "warm-paper" && warmPaper.sunny && warmPaper.leavesLayer === "below"} layer="below" />}
                     foregroundOverlay={<>
                         <HanakoLeavesOverlay enabled={colorTheme === "warm-paper" && warmPaper.sunny && warmPaper.leavesLayer === "above"} layer="above" />
-                        {!outline && !focusTransition.origin ? <CanvasConnectionHandles nodes={visibleNodes} viewport={viewport} containerRef={containerRef} connectingHandle={connectingParams} interactionActive={isSpatialGestureActive || Boolean(selectionBox)} referenceSelectionActive={Boolean(referencePickerNodeId)} selectedNodeIds={selectedNodeIds} onConnectStart={handleConnectStart} /> : null}
+                        {!outline && !focusTransition.origin ? <CanvasConnectionHandles nodes={visibleNodes} viewport={viewport} containerRef={containerRef} connectingHandle={connectingParams} interactionActive={isSpatialGestureActive || Boolean(selectionBox) || Boolean(batchConnecting)} referenceSelectionActive={Boolean(referencePickerNodeId)} selectedNodeIds={selectedNodeIds} onConnectStart={handleConnectStart} /> : null}
                     </>}
                 >
                     {fileImports.feedback.flatMap((batch) => batch.placeholders.map((item) => <div key={`${batch.id}:${item.index}`} data-canvas-import-placeholder role="status" className="absolute z-[70] flex items-center justify-center rounded-xl text-xs pointer-events-none" style={{ left: item.x, top: item.y, width: item.width, height: item.height, background: theme.canvas.background, color: theme.node.text }}>
@@ -2084,9 +2084,13 @@ function InfiniteCanvasPage({ viewportSession }: { viewportSession: CanvasViewpo
                                 />
                             );
                         })}
-                        {!outline && connectingParams ? <ActiveConnectionPath node={nodeById.get(connectingParams.nodeId)} handle={connectingParams} mouseWorld={mouseWorld} target={connectionTargetNodeId ? nodeById.get(connectionTargetNodeId) : undefined} /> : null}
-                        {!outline && batchConnecting ? <ActiveBatchConnectionPath anchor={batchConnecting.anchor} mouseWorld={mouseWorld} target={connectionTargetNodeId ? nodeById.get(connectionTargetNodeId) : undefined} /> : null}
                     </svg>
+                    {!outline && (connectingParams || batchConnecting) ? (
+                        <svg className="pointer-events-none absolute left-0 top-0 h-px w-px overflow-visible" style={{ zIndex: 55 }}>
+                            {connectingParams ? <ActiveConnectionPath node={nodeById.get(connectingParams.nodeId)} handle={connectingParams} mouseWorld={mouseWorld} target={connectionTargetNodeId ? nodeById.get(connectionTargetNodeId) : undefined} /> : null}
+                            {batchConnecting ? <ActiveBatchConnectionPath anchor={batchConnecting.anchor} mouseWorld={mouseWorld} target={connectionTargetNodeId ? nodeById.get(connectionTargetNodeId) : undefined} /> : null}
+                        </svg>
+                    ) : null}
 
                     <CanvasViewportContext.Provider value={viewport}>
                     <CanvasViewportScaleContext.Provider value={viewport.k}>

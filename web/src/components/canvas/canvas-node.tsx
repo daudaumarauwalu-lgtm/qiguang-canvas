@@ -22,8 +22,10 @@ import { isCanvasDoubleTap, type CanvasTap } from "@/lib/canvas/canvas-touch-ges
 import { classifyCanvasNodePointerTarget } from "@/lib/canvas/canvas-node-pointer-intent";
 import { CanvasResourceMentionTextarea } from "./canvas-resource-mention-textarea";
 import { CanvasHoverVideo, CanvasAudioPlayer } from "./canvas-hover-video";
+import { CanvasBackgroundDownloadRecovery } from "./canvas-background-download-recovery";
 import { CanvasVideoPoster } from "./canvas-video-poster";
 import { CanvasGenerationStatus } from "./canvas-generation-status";
+import { isRemoteHttpMediaUrl, retryBackgroundMediaDownload, useBackgroundMediaDownloadState } from "@/services/background-media-download";
 import { canvasNodeLoadingLabel, canvasGenerationCardOwnsNodeTask, canvasVideoReviewOwnsSelection, canvasVideoReviewPresentation, canvasUnrecordedImageResults, selectedCanvasGenerationCardView, type CanvasGenerationTaskFacts } from "@/lib/canvas/canvas-generation-cards";
 import {
     beginCanvasNodeResizeSession,
@@ -1227,12 +1229,13 @@ function AudioNodeContent({ node, theme, onMediaReady }: NodeContentRendererProp
             </div>
         );
     return (
-        <div className="flex h-full w-full flex-col justify-center gap-3 px-4" style={{ background: theme.node.fill, color: theme.node.text }}>
+        <div className="relative flex h-full w-full flex-col justify-center gap-3 px-4" style={{ background: theme.node.fill, color: theme.node.text }}>
             <div className="flex min-w-0 items-center gap-2 text-sm opacity-70">
                 <Music2 className="size-4 shrink-0" />
                 <span className="truncate">{t("canvas.node.audio")}</span>
             </div>
             <CanvasAudioPlayer key={node.metadata?.generationHistoryRecordId || `${node.metadata?.storageKey || ""}\n${node.metadata?.content || ""}`} resultIdentity={node.metadata?.generationHistoryRecordId} storageKey={node.metadata?.storageKey} src={node.metadata?.content} durationMs={node.metadata?.durationMs} theme={theme} onReady={onMediaReady} />
+            <CanvasBackgroundDownloadRecovery src={node.metadata?.content} kind="audio" hasStorageKey={Boolean(node.metadata?.storageKey)} variant="overlay" />
         </div>
     );
 }
@@ -1242,15 +1245,28 @@ function ImageContent({ node, previewUrl, previewStatus, onRetryPreview, onSetBa
     const images = node.metadata?.images || [];
     const primary = images.find((image) => image.id === node.metadata?.primaryImageId) || images[0];
     const unrecorded = canvasUnrecordedImageResults(node);
+    const hasStorageKey = Boolean(node.metadata?.storageKey);
+    const remoteContent = !hasStorageKey && isRemoteHttpMediaUrl(node.metadata?.content) ? node.metadata?.content : undefined;
+    const bgDownload = useBackgroundMediaDownloadState(remoteContent, "image", hasStorageKey);
+    const showCardRecovery = Boolean(!previewUrl && remoteContent && bgDownload?.status === "error");
+    const retryPreviewAndArchive = onRetryPreview
+        ? () => {
+              if (remoteContent && bgDownload?.status === "error") {
+                  retryBackgroundMediaDownload(remoteContent, "image");
+              }
+              onRetryPreview();
+          }
+        : undefined;
     return <div className="relative size-full overflow-hidden rounded-lg">
         {node.metadata?.mimeType === 'image/gif' ? <CanvasGifImage key={`${node.id}:${node.metadata.storageKey || node.metadata.content}`} node={node} cover={previewUrl} scope={mediaScope || 'local'} suspended={mediaSuspended} onPreviewReady={() => onMediaReady?.(true)} /> : previewUrl ? <img src={previewUrl} alt={node.title} draggable={false}
             onLoad={event => { if (event.currentTarget.currentSrc === new URL(previewUrl, window.location.href).href) onMediaReady?.(true); }}
             onError={() => { onMediaReady?.(false); if (previewUrl.endsWith("&display=native")) onRetryPreview?.(); }}
-            className={`pointer-events-none block size-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`} /> : hasCanvasNodeMediaSource(node) ? <LightTypePlaceholder node={node} theme={theme} overview={false} previewStatus={previewStatus} onRetryPreview={unrecorded.length ? undefined : onRetryPreview} /> : <ImageSlotStatus image={primary} />}
+            className={`pointer-events-none block size-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`} /> : showCardRecovery ? <CanvasBackgroundDownloadRecovery src={remoteContent} kind="image" hasStorageKey={hasStorageKey} variant="card" onRetryExtra={onRetryPreview} /> : hasCanvasNodeMediaSource(node) ? <LightTypePlaceholder node={node} theme={theme} overview={false} previewStatus={previewStatus} onRetryPreview={unrecorded.length ? undefined : retryPreviewAndArchive} /> : <ImageSlotStatus image={primary} />}
+        {!showCardRecovery && remoteContent ? <CanvasBackgroundDownloadRecovery src={remoteContent} kind="image" hasStorageKey={hasStorageKey} variant="overlay" onRetryExtra={onRetryPreview} /> : null}
         {unrecorded.length > 0 ? <div className="absolute bottom-3 left-3 right-3 max-h-[45%] overflow-y-auto rounded-xl p-2 text-xs" style={{ background: theme.toolbar.panel, color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()}>
             <div className="mb-1 flex flex-wrap items-center gap-x-2">
                 <p className="opacity-65">生成记录暂未保存，结果已暂存</p>
-                {!previewUrl && previewStatus === "error" && onRetryPreview ? <button type="button" className="shrink-0 underline" onClick={(event) => { event.stopPropagation(); onRetryPreview(); }}>重试预览</button> : null}
+                {!previewUrl && previewStatus === "error" && retryPreviewAndArchive ? <button type="button" className="shrink-0 underline" onClick={(event) => { event.stopPropagation(); retryPreviewAndArchive(); }}>重试预览</button> : null}
             </div>
             <div className="flex flex-wrap gap-2">{unrecorded.map((image, index) => <button type="button" key={image.id} className="rounded px-2 py-1 underline" onClick={(event) => { event.stopPropagation(); onSetBatchPrimary?.(image.id); }}>查看结果 {index + 1}</button>)}</div>
         </div> : null}

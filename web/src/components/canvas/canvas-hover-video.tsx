@@ -14,8 +14,8 @@ import { CanvasViewportScaleContext } from "./canvas-viewport-context";
 import { CanvasVideoControls } from "./canvas-video-controls";
 
 import { pauseOtherCanvasMedia } from "./canvas-preview-policy";
+import { CanvasBackgroundDownloadRecovery } from "./canvas-background-download-recovery";
 import { withLocalProxy } from "@/stores/use-config-store";
-import { retryBackgroundMediaDownload, useBackgroundMediaDownloadState } from "@/services/background-media-download";
 
 type Props = { hovered?: boolean; selected?: boolean; suspended?: boolean; tier?: 320 | 1600; storageKey?: string; previewKey?: string; resultIdentity?: string; src?: string; poster?: string; scope?: string; enabled: boolean; stopped?: boolean; onReady?: (ready: boolean) => void; nodeId?: string; onMetadata?: (width: number, height: number) => void; onExpand?: () => void };
 
@@ -126,7 +126,6 @@ export const CanvasHoverVideo = memo(function CanvasHoverVideo({ storageKey, pre
         ? savedPreviewReady && previewUrl !== failedPreviewUrl ? previewUrl || originalUrl : originalUrl
         : storageKey ? "" : canvasMediaPreviewPath(src, "video-preview") || "") || remoteStreamUrl;
     const directUrl = automatic ? hoverUrl : explicitUrl;
-    const bgDownload = useBackgroundMediaDownloadState(src, "video", Boolean(storageKey));
     const [playback, dispatch] = useReducer(reduceCanvasVideoPlayback, { identity, directUrl }, createCanvasVideoPlaybackState);
     const defaultMuted = useCanvasPreferencesStore(state => state.videoDefaultMuted);
     const volume = useCanvasPreferencesStore(state => state.mediaVolume);
@@ -426,22 +425,8 @@ export const CanvasHoverVideo = memo(function CanvasHoverVideo({ storageKey, pre
             <CanvasVideoPoster key={identity} storageKey={storageKey} previewKey={previewKey} resultIdentity={identity} src={src} posterSrc={poster} scope={scope} tier={tier} enabled={enabled && !stopped} onReady={onCoverReady} />
         </div>
         {!playRequested && enabled && coverReady ? <button type="button" data-canvas-media-control aria-label="播放视频" className="canvas-video-touch-play absolute left-1/2 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 rounded-full bg-black/60 px-3 py-2 text-xs text-white" onPointerDown={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); requestPlayback(); }}><Play className="mr-1 inline size-4" fill="currentColor" />播放视频</button> : null}
-        {enabled && !stopped && !storageKey && bgDownload?.status === "error" ? (
-            <button
-                type="button"
-                data-canvas-media-control
-                className="absolute right-2.5 top-2.5 z-20 flex items-center gap-1 rounded-full bg-red-950/80 px-2.5 py-1 text-[11px] font-medium text-red-200 backdrop-blur-sm transition hover:bg-red-900/90"
-                title={bgDownload.error || "后台下载失败，点击重新下载到本地"}
-                onPointerDown={(event) => event.stopPropagation()}
-                onMouseDown={(event) => event.stopPropagation()}
-                onClick={(event) => {
-                    event.stopPropagation();
-                    retryBackgroundMediaDownload(src, "video");
-                }}
-            >
-                <RefreshCw className="size-3" />
-                <span>下载失败 · 重试</span>
-            </button>
+        {enabled && !stopped ? (
+            <CanvasBackgroundDownloadRecovery src={src} kind="video" hasStorageKey={Boolean(storageKey)} variant="overlay" />
         ) : null}
         {enabled && playRequested && playback.status === "loading" && !displayed && !pending ? <span className="text-xs text-white/70">视频读取中…</span> : null}
         {enabled && !stopped && playback.status === "error" ? <button type="button" data-canvas-media-control className="absolute z-20 rounded-lg bg-black/70 px-3 py-2 text-xs text-white" onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); requestPlayback(); }}>重试播放</button> : null}

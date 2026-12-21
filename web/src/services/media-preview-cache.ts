@@ -316,20 +316,29 @@ export async function createLocalImagePreviewFromUrl(url: string, signal: AbortS
     const releaseRead = await acquireOriginalReader(signal);
     let img: HTMLImageElement | undefined;
     let onAbort: (() => void) | undefined;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
     try {
         img = new Image();
         if (/^https?:\/\//i.test(url)) {
             img.crossOrigin = "anonymous";
         }
-        const abortPromise = new Promise<never>((_, reject) => {
+        const abortOrTimeout = new Promise<never>((_, reject) => {
             onAbort = () => reject(signal.reason || new DOMException("Aborted", "AbortError"));
             signal.addEventListener("abort", onAbort, { once: true });
+            timeoutId = globalThis.setTimeout(() => reject(new Error("图片预览读取超时")), 60_000);
         });
         signal.throwIfAborted();
         img.src = url;
-        await Promise.race([img.decode(), abortPromise]);
+        await Promise.race([img.decode(), abortOrTimeout]);
         signal.throwIfAborted();
+    } catch (error) {
+        if (img) {
+            img.removeAttribute("src");
+            img.src = "";
+        }
+        throw error;
     } finally {
+        if (timeoutId !== undefined) globalThis.clearTimeout(timeoutId);
         if (onAbort) signal.removeEventListener("abort", onAbort);
         releaseRead();
     }

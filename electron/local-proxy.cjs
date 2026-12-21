@@ -18,9 +18,15 @@ const SKIP_REQUEST_HEADERS = new Set([
     "accept-encoding",
     "origin",
     "referer",
+    "cookie",
+    "cookie2",
     "sec-fetch-dest",
     "sec-fetch-mode",
     "sec-fetch-site",
+    "sec-fetch-user",
+    "sec-ch-ua",
+    "sec-ch-ua-mobile",
+    "sec-ch-ua-platform",
     "x-qiguang-timeout-ms",
     "x-qiguang-extra-headers",
 ]);
@@ -380,7 +386,21 @@ async function startLocalProxyServer(options = {}) {
                 }
             }
             const activeFetch = selectProxyFetch(customFetchImpl, target, fetchInit, shouldStreamUpload);
-            const upstream = await activeFetch(target, fetchInit);
+            let upstream;
+            try {
+                upstream = await activeFetch(target, fetchInit);
+            } catch (primaryError) {
+                const isAbortOrTimeout =
+                    controller.signal.aborted
+                    || primaryError?.name === "AbortError"
+                    || String(primaryError?.message || "").includes("PROXY_UPSTREAM_TIMEOUT");
+                if (activeFetch !== fetch && !hasRequestBody && !isAbortOrTimeout) {
+                    // Fallback to Node fetch once on idempotent GET/HEAD transport errors (e.g. Chromium HTTP/2 or proxy glitches)
+                    upstream = await fetch(target, fetchInit);
+                } else {
+                    throw primaryError;
+                }
+            }
             clearTimeout(timer);
             res.writeHead(upstream.status, buildResponseHeaders(upstream));
             if (req.method === "HEAD" || !upstream.body) {

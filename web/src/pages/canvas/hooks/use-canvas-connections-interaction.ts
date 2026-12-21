@@ -422,18 +422,24 @@ export function useCanvasConnectionsInteraction({
         [connectionTargetNodeIdRef, promptCommitRef, screenToCanvas, selectedNodeIdsRef, setBatchConnecting, setConnecting, setConnectionTargetNodeId, setDialogNodeId, setHoveredNodeId, setMouseWorld, setSelectedConnectionId, setSelectedNodeIds],
     );
 
-    const handleConnectStart = useCallback(
-        (event: ReactMouseEvent, nodeId: string, handleType: "source" | "target") => {
-            event.stopPropagation();
-            startConnectionDrag(event.clientX, event.clientY, nodeId, handleType);
-            connectionPointerRef.current = "pointerId" in event
-                ? { id: (event as ReactPointerEvent).pointerId, type: (event as ReactPointerEvent).pointerType }
-                : { type: "mouse" };
-        },
-        [startConnectionDrag],
+    const resolveConnectionPointerOwner = useCallback(
+        (event: ReactMouseEvent | ReactPointerEvent) =>
+            "pointerId" in event
+                ? { id: event.pointerId, type: event.pointerType }
+                : { type: "mouse" },
+        [],
     );
 
-    const handleBatchConnectStart = useCallback((event: ReactPointerEvent<HTMLButtonElement>, sourceIds: string[], anchor: Position) => {
+    const handleConnectStart = useCallback(
+        (event: ReactMouseEvent | ReactPointerEvent, nodeId: string, handleType: "source" | "target") => {
+            event.stopPropagation();
+            startConnectionDrag(event.clientX, event.clientY, nodeId, handleType);
+            connectionPointerRef.current = resolveConnectionPointerOwner(event);
+        },
+        [resolveConnectionPointerOwner, startConnectionDrag],
+    );
+
+    const handleBatchConnectStart = useCallback((event: ReactMouseEvent<HTMLButtonElement> | ReactPointerEvent<HTMLButtonElement>, sourceIds: string[], anchor: Position) => {
         event.stopPropagation();
         promptCommitRef.current?.();
         setDialogNodeId(null);
@@ -442,10 +448,10 @@ export function useCanvasConnectionsInteraction({
         setHoveredNodeId(null);
         setConnecting(null);
         setBatchConnecting({ sourceIds: [...sourceIds], anchor });
-        connectionPointerRef.current = { id: event.pointerId, type: event.pointerType };
+        connectionPointerRef.current = resolveConnectionPointerOwner(event);
         setMouseWorld(screenToCanvas(event.clientX, event.clientY));
         setSelectedConnectionId(null);
-    }, [promptCommitRef, screenToCanvas, selectedNodeIdsRef, setBatchConnecting, setConnecting, setDialogNodeId, setHoveredNodeId, setMouseWorld, setSelectedConnectionId, setSelectedNodeIds]);
+    }, [promptCommitRef, resolveConnectionPointerOwner, screenToCanvas, selectedNodeIdsRef, setBatchConnecting, setConnecting, setDialogNodeId, setHoveredNodeId, setMouseWorld, setSelectedConnectionId, setSelectedNodeIds]);
 
     return {
         connectionPointerRef,

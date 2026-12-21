@@ -198,9 +198,9 @@ async function archiveSingleMediaOnce(
     onProgress: (progress: SegmentedDownloadProgress) => void,
 ): Promise<BackgroundArchivedMedia> {
     if (kind === "image") {
-        const uploaded = await uploadImage(remoteUrl);
+        const uploaded = await uploadImage(remoteUrl, { onProgress });
         if (!uploaded.storageKey) {
-            throw new Error("图片后台落盘未生成本地存储键");
+            throw new Error("原图未能写入本地存储，请重试下载");
         }
         onProgress({
             loadedBytes: uploaded.bytes,

@@ -338,3 +338,63 @@ test("回归 4：Dagre 菱形多分支 DAG 自动排版保持严格从左到右�
         bundle.cleanup();
     }
 });
+
+test("回归 5：框选多节点批量连线手柄采用统一拖拽链路、保留安全热区且不被节点遮挡", async () => {
+    const toolbarSrc = fs.readFileSync(path.resolve("web/src/components/canvas/canvas-selection-toolbar.tsx"), "utf8");
+    const dragHookSrc = fs.readFileSync(path.resolve("web/src/pages/canvas/hooks/use-canvas-drag-and-selection.ts"), "utf8");
+    const projectSrc = fs.readFileSync(path.resolve("web/src/pages/canvas/project.tsx"), "utf8");
+
+    // 1. 不得在立即卸载的按钮上调用 setPointerCapture，且桌面端与单节点一致走 onMouseDown
+    assert.equal(toolbarSrc.includes("setPointerCapture"), false);
+    assert.match(toolbarSrc, /onMouseDown=\{\(event\)\s*=>\s*\{[\s\S]*?onBatchConnectStart\?\.\(/);
+    assert.match(toolbarSrc, /if\s*\(event\.pointerType\s*!==\s*"touch"\s*\|\|\s*!isPrimaryConnectionButton\(event\.button\)\)\s*return;/);
+
+    // 2. 拖拽链路彻底清理旧的 batch 特殊分叉，单节点与多选共享同一套鼠标/触控连线监听
+    assert.equal(dragHookSrc.includes('!batchConnectingRef.current && connectionPointerRef.current?.type !== "touch"'), false);
+    assert.equal(dragHookSrc.includes("|| batchConnectingRef.current"), false);
+    assert.equal(dragHookSrc.includes("dropTarget.isNearNode && !dropTarget.duplicate"), false);
+
+    // 3. 批量连线拖拽期间挂起单节点 + 手柄，且正在拖出的预览连线层级高于普通/选中节点
+    assert.match(projectSrc, /interactionActive=\{isSpatialGestureActive\s*\|\|\s*Boolean\(selectionBox\)\s*\|\|\s*Boolean\(batchConnecting\)\}/);
+    assert.match(projectSrc, /zIndex:\s*55[\s\S]*?ActiveBatchConnectionPath/);
+
+    // 4. 校验不同缩放倍率下的热区尺寸：足够好点且不侵占选中节点本体
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "qg-selection-handle-"));
+    const stubUiFile = path.join(tmpDir, "stub-ui.cjs");
+    fs.writeFileSync(stubUiFile, "module.exports = new Proxy({}, { get: () => () => null });", "utf8");
+    const outFile = path.join(tmpDir, "toolbar.cjs");
+    try {
+        await esbuild.build({
+            entryPoints: [path.resolve("web/src/components/canvas/canvas-selection-toolbar.tsx")],
+            outfile: outFile,
+            bundle: true,
+            format: "cjs",
+            platform: "node",
+            alias: {
+                "@": path.resolve("web/src"),
+                react: stubUiFile,
+                "react/jsx-runtime": stubUiFile,
+                "react-dom": stubUiFile,
+                "lucide-react": stubUiFile,
+                antd: stubUiFile,
+                "react-i18next": stubUiFile,
+                zustand: path.resolve("web/node_modules/zustand"),
+            },
+        });
+        const {
+            getCanvasSelectionConnectionHandleHitSize,
+            getCanvasSelectionConnectionHandlePosition,
+        } = require(outFile);
+        for (const zoom of [0.25, 0.5, 0.97, 1, 2]) {
+            const hitSize = getCanvasSelectionConnectionHandleHitSize(zoom);
+            const distanceFromNodes = 14 + (11 + 4) * zoom;
+            assert.ok(hitSize >= 30, `zoom=${zoom} 热区不应过小，实际=${hitSize}`);
+            assert.ok(hitSize / 2 <= distanceFromNodes - 2 + 1e-6, `zoom=${zoom} 热区半径不应覆盖选中节点`);
+        }
+        assert.equal(getCanvasSelectionConnectionHandleHitSize(0.97), 44);
+        const pos = getCanvasSelectionConnectionHandlePosition({ left: 100, top: 200, width: 300, height: 400, zoom: 1 });
+        assert.deepEqual(pos, { left: 415, top: 400 });
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});

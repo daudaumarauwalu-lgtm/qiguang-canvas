@@ -471,11 +471,11 @@ export function useCanvasDragAndSelection({
                 return;
             }
             if (updateNodeDrag(event.clientX, event.clientY, true)) return;
-            if (!batchConnectingRef.current && connectionPointerRef.current?.type !== "touch") {
+            if (connectionPointerRef.current?.type !== "touch") {
                 scheduleConnectionDrag(event.clientX, event.clientY, "mouse");
             }
         },
-        [batchConnectingRef, connectionPointerRef, dragRef, finishNodeDrag, scheduleConnectionDrag, updateNodeDrag],
+        [connectionPointerRef, dragRef, finishNodeDrag, scheduleConnectionDrag, updateNodeDrag],
     );
 
     const updateCanvasSelection = useCallback(
@@ -531,19 +531,17 @@ export function useCanvasDragAndSelection({
         (event: PointerEvent) => {
             if (event.buttons === 0) {
                 finishCanvasSelection();
-                return;
-            }
-            if (selectionBoxRef.current) {
+            } else if (selectionBoxRef.current) {
                 pendingSelectionPointRef.current = { x: event.clientX, y: event.clientY };
                 if (selectionMoveRafRef.current === null) {
                     selectionMoveRafRef.current = requestAnimationFrame(flushCanvasSelectionMove);
                 }
             }
-            if (ownsConnectionPointer(event) && (event.pointerType === "touch" || batchConnectingRef.current)) {
+            if (ownsConnectionPointer(event) && event.pointerType === "touch") {
                 scheduleConnectionDrag(event.clientX, event.clientY, event.pointerType);
             }
         },
-        [batchConnectingRef, finishCanvasSelection, flushCanvasSelectionMove, ownsConnectionPointer, scheduleConnectionDrag, selectionBoxRef],
+        [finishCanvasSelection, flushCanvasSelectionMove, ownsConnectionPointer, scheduleConnectionDrag, selectionBoxRef],
     );
 
     const finishConnectionDrag = useCallback(
@@ -556,8 +554,8 @@ export function useCanvasDragAndSelection({
                 if (dropTarget.nodeId) {
                     connectNodes(currentConnection, dropTarget.nodeId);
                     setConnecting(null);
-                } else if (dropTarget.isNearNode && !dropTarget.duplicate) {
-                    playFeedback("connection-failure");
+                } else if (dropTarget.isNearNode) {
+                    if (!dropTarget.duplicate) playFeedback("connection-failure");
                     setConnecting(null);
                 } else {
                     setMouseWorld(screenToCanvas(clientX, clientY));
@@ -571,8 +569,8 @@ export function useCanvasDragAndSelection({
                 if (dropTarget.nodeId) {
                     connectBatchNodes(currentBatch, dropTarget.nodeId);
                     setBatchConnecting(null);
-                } else if (dropTarget.isNearNode && !dropTarget.duplicate) {
-                    playFeedback("connection-failure");
+                } else if (dropTarget.isNearNode) {
+                    if (!dropTarget.duplicate) playFeedback("connection-failure");
                     setBatchConnecting(null);
                 } else {
                     const position = screenToCanvas(clientX, clientY);
@@ -599,7 +597,7 @@ export function useCanvasDragAndSelection({
             if (ownsConnectionPointer(event)) dragFrame.cancel();
             finishCanvasSelection();
             finishNodeDrag(event.clientX, event.clientY);
-            if (ownsConnectionPointer(event) && (event.pointerType === "touch" || batchConnectingRef.current)) finishConnectionDrag(event.clientX, event.clientY);
+            if (ownsConnectionPointer(event) && event.pointerType === "touch") finishConnectionDrag(event.clientX, event.clientY);
         };
         const finishInterruptedDrag = (cancelled: boolean) => {
             finishCanvasSelection();
@@ -628,7 +626,7 @@ export function useCanvasDragAndSelection({
             window.removeEventListener("blur", handleWindowBlur);
             window.removeEventListener("pointermove", handleGlobalPointerMove);
         };
-    }, [batchConnectingRef, cancelConnectionDrag, dragFrame, finishCanvasSelection, finishConnectionDrag, finishNodeDrag, handleGlobalMouseMove, handleGlobalMouseUp, handleGlobalPointerMove, ownsConnectionPointer]);
+    }, [cancelConnectionDrag, dragFrame, finishCanvasSelection, finishConnectionDrag, finishNodeDrag, handleGlobalMouseMove, handleGlobalMouseUp, handleGlobalPointerMove, ownsConnectionPointer]);
 
     return {
         startCanvasSelection,

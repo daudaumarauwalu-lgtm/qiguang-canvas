@@ -43,6 +43,7 @@ const DEFAULT_CHUNK_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_CHUNK_RETRIES = 3;
 const DEFAULT_FALLBACK_TIMEOUT_MS = 300_000;
 const RETRY_BACKOFF_MS = [400, 1000, 2200];
+const RANGE_PROBE_FALLBACK_STATUSES = new Set([400, 403, 405, 416, 501]);
 
 type InFlightEntry = {
     promise: Promise<Blob>;
@@ -279,15 +280,19 @@ async function runSegmentedDownload(
             throw new SegmentedDownloadTimeoutError();
         }
         throwIfAborted(signal);
-        throw error;
+        // Range header triggers CORS preflight on non-proxied origins or can be dropped by strict relays;
+        // fall back to a plain GET before surfacing a network/CORS failure.
+        return await fetchSingleStreamBlob(url, fetchImpl, fallbackStreamTimeoutMs, signal, options.onProgress);
     }
 
-    if (probeRes.status === 416) {
+    if (RANGE_PROBE_FALLBACK_STATUSES.has(probeRes.status)) {
+        void probeRes.body?.cancel().catch(() => {});
         probeAttempt.cleanup();
         return await fetchSingleStreamBlob(url, fetchImpl, fallbackStreamTimeoutMs, signal, options.onProgress);
     }
 
     if (!probeRes.ok && probeRes.status !== 206) {
+        void probeRes.body?.cancel().catch(() => {});
         probeAttempt.cleanup();
         throw new SegmentedDownloadHttpError(probeRes.status);
     }
@@ -353,7 +358,14 @@ async function runSegmentedDownload(
     }
     probeAttempt.cleanup();
 
-    if (!contentRange || contentRange.start !== 0 || contentRange.total === null || contentRange.total <= 0) {
+    const expectedProbeBytes = contentRange ? contentRange.end - contentRange.start + 1 : 0;
+    if (
+        !contentRange
+        || contentRange.start !== 0
+        || contentRange.total === null
+        || contentRange.total <= 0
+        || firstBytes.byteLength !== expectedProbeBytes
+    ) {
         return await fetchSingleStreamBlob(url, fetchImpl, fallbackStreamTimeoutMs, signal, options.onProgress, mimeType);
     }
 
@@ -426,11 +438,11 @@ async function runSegmentedDownload(
                     signal: attempt.signal,
                 });
 
-                if (res.status === 200) {
+                if (res.status === 200 || res.status === 416) {
                     void res.body?.cancel().catch(() => {});
                     rangeDowngradedToFullGet = true;
-                    workersAbort.abort(new Error("RANGE_DOWNGRADED_TO_200"));
-                    throw new Error("RANGE_DOWNGRADED_TO_200");
+                    workersAbort.abort(new Error("RANGE_DOWNGRADED_TO_FULL_GET"));
+                    throw new Error("RANGE_DOWNGRADED_TO_FULL_GET");
                 }
 
                 if (res.status !== 206) {
@@ -446,6 +458,10 @@ async function runSegmentedDownload(
 
                 const partRange = parseContentRange(res.headers.get("content-range"));
                 if (partRange && partRange.start !== range.start) {
+                    if (attemptIdx >= maxChunkRetries) {
+                        rangeDowngradedToFullGet = true;
+                        workersAbort.abort(new Error("RANGE_DOWNGRADED_TO_FULL_GET"));
+                    }
                     throw new Error(`分片偏移不匹配（期望 ${range.start}，实际 ${partRange.start}）`);
                 }
 
@@ -459,6 +475,10 @@ async function runSegmentedDownload(
                 );
 
                 if (partBytes.byteLength !== expectedLen) {
+                    if (attemptIdx >= maxChunkRetries) {
+                        rangeDowngradedToFullGet = true;
+                        workersAbort.abort(new Error("RANGE_DOWNGRADED_TO_FULL_GET"));
+                    }
                     throw new Error(`分片大小不完整（期望 ${expectedLen}，实际 ${partBytes.byteLength}）`);
                 }
 

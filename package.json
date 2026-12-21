@@ -1,7 +1,7 @@
 {
   "name": "qiguang-huajing-desktop",
   "productName": "栖光画境",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "栖光画境 - 纯本地运行的开源无限画布桌面软件",
   "private": true,
   "license": "MIT",
