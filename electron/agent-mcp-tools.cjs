@@ -98,30 +98,54 @@ function inferModelVideoCapabilities(model) {
     let videoEditLocksAdaptiveResolution = false;
     let supportsAudio = true;
 
-    if (rawName === "seedance2.5-a" || rawName === "seedance2.0-a") {
+    if (
+        rawName === "seedance2.5-a" ||
+        rawName === "seedance2.0-a" ||
+        rawName === "seedance-2.5" ||
+        rawName === "seedance-2.5-pack" ||
+        rawName === "seedance-2.0" ||
+        rawName === "seedance-2.0-pack"
+    ) {
         resolutions = ["480", "720", "1080", "4k"];
         supportsAdaptiveRatio = true;
         supportsVideoEdit = true;
         videoEditResolutions = ["480", "720"];
         videoEditLocksAdaptiveRatio = true;
-    } else if (rawName === "seedance2.5-flash-a") {
+    } else if (
+        rawName === "seedance2.5-flash-a" ||
+        rawName === "seedance-2.5-flash" ||
+        rawName === "seedance-2.5-flash-pack"
+    ) {
         resolutions = ["480", "720"];
         supportsAdaptiveRatio = false;
         supportsVideoEdit = true;
         videoEditResolutions = ["480", "720"];
         videoEditLocksAdaptiveRatio = false;
-    } else if (rawName === "seedance2.0-fast-a" || rawName === "seedance2.0-mini-a") {
+    } else if (
+        rawName === "seedance2.0-fast-a" ||
+        rawName === "seedance2.0-mini-a" ||
+        rawName === "seedance-2.0-fast" ||
+        rawName === "seedance-2.0-fast-pack" ||
+        rawName === "seedance-2.0-mini"
+    ) {
         resolutions = ["480", "720"];
         supportsAdaptiveRatio = false;
-        supportsVideoEdit = false;
+        supportsVideoEdit = true;
+        videoEditResolutions = ["480", "720"];
+        videoEditLocksAdaptiveRatio = false;
     } else if (rawName.startsWith("happywan")) {
         resolutions = ["480", "720", "1080"];
         supportsAdaptiveRatio = false;
         supportsVideoEdit = false;
     } else if (rawName === "kling-4.5-1080") {
         resolutions = ["1080"];
-    } else if (rawName === "kling-4.5-480") {
+        supportsAudio = false;
+    } else if (rawName === "kling-4.5-480" || rawName === "kling-4.5-preview") {
         resolutions = ["480"];
+        supportsAudio = false;
+    } else if (rawName.startsWith("kling-4.5")) {
+        resolutions = priceKeys.length ? priceKeys : ["480", "1080"];
+        supportsAudio = false;
     } else if (/(?:video[-_]?edit|\bvace\b|\baleph\b|kling[-_]?o1)/i.test(rawName)) {
         resolutions = priceKeys.length ? priceKeys : ["480", "720", "1080"];
         supportsVideoEdit = true;

@@ -61,14 +61,30 @@ export function resolveLocalVideoCapabilities(
     let supportsAudio = true;
     let defaultModes: ChannelVideoMode[] | null = null;
 
-    if (rawName === "seedance2.5-a" || rawName === "seedance2.0-a") {
+    if (
+        rawName === "seedance2.5-a" ||
+        rawName === "seedance2.0-a" ||
+        rawName === "seedance-2.5" ||
+        rawName === "seedance-2.5-pack" ||
+        rawName === "seedance-2.0" ||
+        rawName === "seedance-2.0-pack"
+    ) {
         resolutions = ["480", "720", "1080", "4k"];
         supportsAdaptiveRatio = true;
         supportsVideoEdit = true;
         videoEditResolutions = ["480", "720"];
         videoEditLocksAdaptiveRatio = true;
         defaultModes = ["frames", "reference", "video_edit"];
-    } else if (rawName === "seedance2.5-flash-a" || rawName === "seedance2.0-fast-a" || rawName === "seedance2.0-mini-a") {
+    } else if (
+        rawName === "seedance2.5-flash-a" ||
+        rawName === "seedance2.0-fast-a" ||
+        rawName === "seedance2.0-mini-a" ||
+        rawName === "seedance-2.5-flash" ||
+        rawName === "seedance-2.5-flash-pack" ||
+        rawName === "seedance-2.0-fast" ||
+        rawName === "seedance-2.0-fast-pack" ||
+        rawName === "seedance-2.0-mini"
+    ) {
         resolutions = ["480", "720"];
         supportsAdaptiveRatio = false;
         supportsVideoEdit = true;
@@ -86,12 +102,18 @@ export function resolveLocalVideoCapabilities(
         supportsVideoEdit = false;
         supportsAudio = false;
         defaultModes = ["frames"];
-    } else if (rawName === "kling-4.5-480") {
+    } else if (rawName === "kling-4.5-480" || rawName === "kling-4.5-preview") {
         resolutions = ["480"];
         supportsAdaptiveRatio = true;
         supportsVideoEdit = false;
         supportsAudio = false;
         defaultModes = ["frames"];
+    } else if (rawName.startsWith("kling-4.5")) {
+        resolutions = priceKeys.length ? priceKeys : ["480", "1080"];
+        supportsAdaptiveRatio = true;
+        supportsVideoEdit = false;
+        supportsAudio = false;
+        defaultModes = rawName.includes("preview") ? ["frames"] : ["frames", "reference"];
     } else if (DEDICATED_VIDEO_EDIT_RE.test(rawName)) {
         resolutions = priceKeys.length ? priceKeys : ["480", "720", "1080"];
         supportsAdaptiveRatio = true;
@@ -102,7 +124,7 @@ export function resolveLocalVideoCapabilities(
         resolutions = priceKeys;
     }
 
-    if (priceKeys.length && !explicit?.resolutions && !rawName.startsWith("seedance") && !rawName.startsWith("happywan") && !rawName.startsWith("kling-4.5")) {
+    if (priceKeys.length && !explicit?.resolutions && !rawName.startsWith("seedance") && !rawName.startsWith("happywan")) {
         resolutions = priceKeys;
     }
 

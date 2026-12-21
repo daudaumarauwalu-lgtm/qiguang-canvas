@@ -479,9 +479,15 @@ const QIGUANG_NON_FRAME_VIDEO_MODELS = new Set([
     "happywan",
     "happywan-nv",
     "happywan-fixed-nv",
+    "happywan-pack",
     "seedance2.5-flash-a",
     "seedance2.0-fast-a",
     "seedance2.0-mini-a",
+    "seedance-2.5-flash",
+    "seedance-2.5-flash-pack",
+    "seedance-2.0-fast",
+    "seedance-2.0-fast-pack",
+    "seedance-2.0-mini",
 ]);
 const QIGUANG_VIDEO_EDIT_MODELS = new Set([
     "seedance2.5-a",
@@ -489,6 +495,15 @@ const QIGUANG_VIDEO_EDIT_MODELS = new Set([
     "seedance2.0-a",
     "seedance2.0-fast-a",
     "seedance2.0-mini-a",
+    "seedance-2.5",
+    "seedance-2.5-pack",
+    "seedance-2.5-flash",
+    "seedance-2.5-flash-pack",
+    "seedance-2.0",
+    "seedance-2.0-pack",
+    "seedance-2.0-fast",
+    "seedance-2.0-fast-pack",
+    "seedance-2.0-mini",
 ]);
 
 async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], options?: VideoMediaOptions): Promise<VideoGenerationTask> {
@@ -513,16 +528,8 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     if (isQiguang) {
         const isKling45 = rawModelLower.startsWith("kling-4.5");
         const isQiguangEdit = mode === "video_edit" && QIGUANG_VIDEO_EDIT_MODELS.has(rawModelLower);
-        if (isKling45) {
-            if (references.length === 1) {
-                throw new Error("可灵 4.5 首尾帧模式必须同时提供首帧和尾帧 2 张图片（不支持仅传 1 张图）；若要纯文生视频请移除参考图");
-            }
-            if (references.length > 2) {
-                throw new Error("可灵 4.5 仅支持纯文生视频或首尾帧（最多 2 张图），不支持 3 张及以上参考图");
-            }
-            if (refVideos.length > 0 || refAudios.length > 0) {
-                throw new Error("可灵 4.5 不支持参考视频或参考音频，请断开视频/音频连线后重试");
-            }
+        if (isKling45 && refAudios.length > 0) {
+            throw new Error("可灵 4.5 不支持参考音频，请断开音频连线后重试");
         }
         if (isQiguangEdit) {
             if (refVideos.length !== 1) {
@@ -1006,12 +1013,29 @@ function normalizeVideoResolution(value: string) {
 export function resolveQiguangVideoResolution(rawModelName: string, rawQuality: string, videoMode?: string): string {
     const m = String(rawModelName || "").trim().toLowerCase();
     if (m === "kling-4.5-1080") return "1080p";
-    if (m === "kling-4.5-480") return "480p";
+    if (m === "kling-4.5-480" || m === "kling-4.5-preview") return "480p";
     const norm = normalizeVideoResolution(rawQuality);
-    if (m === "seedance2.5-flash-a" || m === "seedance2.0-fast-a" || m === "seedance2.0-mini-a") {
+    if (
+        m === "seedance2.5-flash-a" ||
+        m === "seedance2.0-fast-a" ||
+        m === "seedance2.0-mini-a" ||
+        m === "seedance-2.5-flash" ||
+        m === "seedance-2.5-flash-pack" ||
+        m === "seedance-2.0-fast" ||
+        m === "seedance-2.0-fast-pack" ||
+        m === "seedance-2.0-mini"
+    ) {
         if (norm === "1080p" || norm === "4k") return "720p";
     }
-    if (videoMode === "video_edit" && (m === "seedance2.5-a" || m === "seedance2.0-a")) {
+    if (
+        videoMode === "video_edit" &&
+        (m === "seedance2.5-a" ||
+            m === "seedance2.0-a" ||
+            m === "seedance-2.5" ||
+            m === "seedance-2.5-pack" ||
+            m === "seedance-2.0" ||
+            m === "seedance-2.0-pack")
+    ) {
         if (norm === "1080p" || norm === "4k") return "720p";
     }
     if (m.startsWith("happywan") && norm === "4k") {
@@ -1023,7 +1047,18 @@ export function resolveQiguangVideoResolution(rawModelName: string, rawQuality: 
 export function supportsQiguangAdaptiveRatio(rawModelName: string): boolean {
     const m = String(rawModelName || "").trim().toLowerCase();
     if (m.startsWith("happywan")) return false;
-    if (m === "seedance2.5-flash-a" || m === "seedance2.0-fast-a" || m === "seedance2.0-mini-a") return false;
+    if (
+        m === "seedance2.5-flash-a" ||
+        m === "seedance2.0-fast-a" ||
+        m === "seedance2.0-mini-a" ||
+        m === "seedance-2.5-flash" ||
+        m === "seedance-2.5-flash-pack" ||
+        m === "seedance-2.0-fast" ||
+        m === "seedance-2.0-fast-pack" ||
+        m === "seedance-2.0-mini"
+    ) {
+        return false;
+    }
     return true;
 }
 

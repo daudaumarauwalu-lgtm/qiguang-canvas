@@ -525,7 +525,7 @@ test("栖光视频与音频生成：支持 4K/45s/JSON references/metadata.url �
         assert.equal(speechCalls, 1);
         assert.equal(Buffer.from(await ttsBlob.arrayBuffer()).toString("utf8"), "FAKE_TTS_BINARY");
 
-        // 5. Kling 4.5 single-image upfront validation (must provide both first & last frame, or 0 images)
+        // 5. Kling 4.5 single-image is allowed by canvas (gateway handles route conversion & limits); audio ref stays blocked
         const klingCfg = buildQiguangTestConfig(relay.baseUrl, proxy.proxyBaseUrl, {
             model: "qiguang-official::kling-4.5-480@便宜",
             videoModel: "qiguang-official::kling-4.5-480@便宜",
@@ -538,12 +538,20 @@ test("栖光视频与音频生成：支持 4K/45s/JSON references/metadata.url �
                 },
             ],
         });
+        await requestVideoGeneration(klingCfg, "测试单图放行", [
+            { id: "k1", name: "only-one.png", type: "image/png", dataUrl: "https://public.example.com/only1.png" },
+        ]);
+        const lastKlingBody = capturedVideoBodies.at(-1);
+        assert.equal(lastKlingBody.resolution, "480p");
+        assert.deepEqual(lastKlingBody.references, [
+            { type: "image", role: "first_frame", source: "https://public.example.com/only1.png" },
+        ]);
         await assert.rejects(
             () =>
-                requestVideoGeneration(klingCfg, "测试单图拦截", [
-                    { id: "k1", name: "only-one.png", type: "image/png", dataUrl: "https://public.example.com/only1.png" },
-                ]),
-            /必须同时提供首帧和尾帧 2 张图片/,
+                requestVideoGeneration(klingCfg, "测试音频拦截", [], {
+                    audios: [{ id: "au1", name: "bgm.mp3", type: "audio/mpeg", url: "https://public.example.com/bgm.mp3" }],
+                }),
+            /不支持参考音频/,
         );
 
         // 6. Seed Audio 1.5 upfront guard against mixing image + video

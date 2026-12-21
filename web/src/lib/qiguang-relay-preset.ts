@@ -1,4 +1,4 @@
-import type { ChannelModel, ChannelModelPricing, ModelCapability, ModelChannel } from "@/lib/channel-config-manifest";
+import type { ChannelModel, ChannelModelPricing, ChannelVideoCapabilities, ChannelVideoMode, ModelCapability, ModelChannel } from "@/lib/channel-config-manifest";
 import { clampVideoSeconds, videoSecondsRangeForModel } from "@/lib/media-size";
 
 export const QIGUANG_CHANNEL_ID = "qiguang-official";
@@ -43,6 +43,15 @@ export type QiguangPricingModelItem = {
     model_ratio?: number;
     billing_mode?: string;
     resolution_prices?: Record<string, number>;
+    default_resolution?: string;
+    resolutions?: string[];
+    default_seconds?: number;
+    min_seconds?: number;
+    max_seconds?: number;
+    aspect_ratios?: string[];
+    supports_references?: boolean;
+    supports_video_references?: boolean;
+    supports_video_edit?: boolean;
 };
 
 export type QiguangPricingResponse = {
@@ -82,71 +91,71 @@ const LEGACY_FAKE_GROUPS = new Set(["官方稳定组", "高性价比组", "极�
 /** Fallback snapshot matching https://qiguanghuajing.org/api/pricing when offline; live sync updates automatically. */
 export const QIGUANG_INITIAL_MODELS: ChannelModel[] = [
     {
-        id: "seedance2.5-A@稳定",
-        name: "seedance2.5-A",
-        displayName: "seedance2.5-A",
+        id: "seedance-2.5@稳定",
+        name: "seedance-2.5",
+        displayName: "seedance-2.5",
         capability: "video",
         protocol: "openai",
         group: "稳定",
         groupTag: "x1",
         ownerBy: "即梦",
-        description: "栖光售价：480p 0.25元/秒，720p 0.47元/秒，1080p 0.81元/秒，4k 1.96元/秒。即梦 Drama A 系列旗舰版；4–30整数秒，支持参考图/视频/音频及首尾帧（1080p/4k不支持视频参考与编辑延长），失败自动全额退费。",
+        description: "栖光售价：480p 0.25元/秒，720p 0.47元/秒，1080p 0.81元/秒，4k 1.96元/秒。即梦旗舰版；4–30整数秒，支持参考图/视频/音频及首尾帧（1080p/4k不支持视频参考与编辑延长），失败自动全额退费。",
         pricing: { quotaType: 0, billingMode: "tiered_expr", resolutionPrices: { "480p": 0.25, "720p": 0.47, "1080p": 0.81, "4k": 1.96 }, groupRatio: 1 },
         videoCapabilities: { modes: ["frames", "reference", "video_edit"], supportsVideoEdit: true, resolutions: ["480", "720", "1080", "4k"], videoEditResolutions: ["480", "720"], supportsAdaptiveRatio: true, videoEditLocksAdaptiveRatio: true, supportsAudio: true },
         selected: false,
     },
     {
-        id: "seedance2.5-flash-A@稳定",
-        name: "seedance2.5-flash-A",
-        displayName: "seedance2.5-flash-A",
+        id: "seedance-2.5-flash@稳定",
+        name: "seedance-2.5-flash",
+        displayName: "seedance-2.5-flash",
         capability: "video",
         protocol: "openai",
         group: "稳定",
         groupTag: "x1",
         ownerBy: "即梦",
-        description: "栖光售价：480p 0.19元/秒，720p 0.25元/秒。即梦 Drama A 系列极速版；4–30整数秒，支持480p/720p与视频编辑延长，失败自动全额退费。",
+        description: "栖光售价：480p 0.19元/秒，720p 0.25元/秒。即梦极速版；4–30整数秒，支持480p/720p与视频编辑延长，失败自动全额退费。",
         pricing: { quotaType: 0, billingMode: "tiered_expr", resolutionPrices: { "480p": 0.19, "720p": 0.25 }, groupRatio: 1 },
         videoCapabilities: { modes: ["reference", "video_edit"], supportsVideoEdit: true, resolutions: ["480", "720"], videoEditResolutions: ["480", "720"], supportsAdaptiveRatio: false, videoEditLocksAdaptiveRatio: false, supportsAudio: true },
         selected: false,
     },
     {
-        id: "seedance2.0-A@稳定",
-        name: "seedance2.0-A",
-        displayName: "seedance2.0-A",
+        id: "seedance-2.0@稳定",
+        name: "seedance-2.0",
+        displayName: "seedance-2.0",
         capability: "video",
         protocol: "openai",
         group: "稳定",
         groupTag: "x1",
         ownerBy: "即梦",
-        description: "栖光售价：480p 0.19元/秒，720p 0.25元/秒，1080p 0.69元/秒，4k 1.62元/秒。即梦 Drama 2.0 A 系列；4–15整数秒，支持480p至4k多清晰度，支持首尾帧与视频编辑延长，失败自动全额退费。",
+        description: "栖光售价：480p 0.19元/秒，720p 0.25元/秒，1080p 0.69元/秒，4k 1.62元/秒。即梦 2.0；4–15整数秒，支持480p至4k多清晰度，支持首尾帧与视频编辑延长，失败自动全额退费。",
         pricing: { quotaType: 0, billingMode: "tiered_expr", resolutionPrices: { "480p": 0.19, "720p": 0.25, "1080p": 0.69, "4k": 1.62 }, groupRatio: 1 },
         videoCapabilities: { modes: ["frames", "reference", "video_edit"], supportsVideoEdit: true, resolutions: ["480", "720", "1080", "4k"], videoEditResolutions: ["480", "720"], supportsAdaptiveRatio: true, videoEditLocksAdaptiveRatio: true, supportsAudio: true },
         selected: false,
     },
     {
-        id: "seedance2.0-fast-A@稳定",
-        name: "seedance2.0-fast-A",
-        displayName: "seedance2.0-fast-A",
+        id: "seedance-2.0-fast@稳定",
+        name: "seedance-2.0-fast",
+        displayName: "seedance-2.0-fast",
         capability: "video",
         protocol: "openai",
         group: "稳定",
         groupTag: "x1",
         ownerBy: "即梦",
-        description: "栖光售价：480p 0.12元/秒，720p 0.19元/秒。即梦 Drama 2.0 快速版；4–15整数秒，适合快速试片与批量生产，失败自动全额退费。",
+        description: "栖光售价：480p 0.12元/秒，720p 0.19元/秒。即梦 2.0 快速版；4–15整数秒，适合快速试片与批量生产，失败自动全额退费。",
         pricing: { quotaType: 0, billingMode: "tiered_expr", resolutionPrices: { "480p": 0.12, "720p": 0.19 }, groupRatio: 1 },
         videoCapabilities: { modes: ["reference", "video_edit"], supportsVideoEdit: true, resolutions: ["480", "720"], videoEditResolutions: ["480", "720"], supportsAdaptiveRatio: false, videoEditLocksAdaptiveRatio: false, supportsAudio: true },
         selected: false,
     },
     {
-        id: "seedance2.0-mini-A@稳定",
-        name: "seedance2.0-mini-A",
-        displayName: "seedance2.0-mini-A",
+        id: "seedance-2.0-mini@稳定",
+        name: "seedance-2.0-mini",
+        displayName: "seedance-2.0-mini",
         capability: "video",
         protocol: "openai",
         group: "稳定",
         groupTag: "x1",
         ownerBy: "即梦",
-        description: "栖光售价：480p 0.07元/秒，720p 0.13元/秒。即梦 Drama 2.0 轻量版；4–15整数秒，单价最低，失败自动全额退费。",
+        description: "栖光售价：480p 0.07元/秒，720p 0.13元/秒。即梦 2.0 轻量版；4–15整数秒，单价最低，失败自动全额退费。",
         pricing: { quotaType: 0, billingMode: "tiered_expr", resolutionPrices: { "480p": 0.07, "720p": 0.13 }, groupRatio: 1 },
         videoCapabilities: { modes: ["reference", "video_edit"], supportsVideoEdit: true, resolutions: ["480", "720"], videoEditResolutions: ["480", "720"], supportsAdaptiveRatio: false, videoEditLocksAdaptiveRatio: false, supportsAudio: true },
         selected: false,
@@ -166,23 +175,9 @@ export const QIGUANG_INITIAL_MODELS: ChannelModel[] = [
         selected: false,
     },
     {
-        id: "happywan-nv@稳定",
-        name: "happywan-nv",
-        displayName: "happywan-nv",
-        capability: "video",
-        protocol: "openai",
-        group: "稳定",
-        groupTag: "x1",
-        ownerBy: "万相",
-        description: "栖光售价：480p 0.12元/秒，720p 0.22元/秒，1080p 0.4元/秒。4–45整数秒，不支持参考视频，支持最多50张参考图、10条音频，按秒计费，失败自动全额退费。",
-        pricing: { quotaType: 0, billingMode: "tiered_expr", resolutionPrices: { "480p": 0.12, "720p": 0.22, "1080p": 0.4 }, groupRatio: 1 },
-        videoCapabilities: { modes: ["reference"], supportsVideoEdit: false, resolutions: ["480", "720", "1080"], supportsAdaptiveRatio: false, supportsAudio: true },
-        selected: false,
-    },
-    {
-        id: "happywan-fixed-nv@稳定",
-        name: "happywan-fixed-nv",
-        displayName: "happywan-fixed-nv",
+        id: "happywan-pack@稳定",
+        name: "happywan-pack",
+        displayName: "happywan-pack",
         capability: "video",
         protocol: "openai",
         group: "稳定",
@@ -442,7 +437,8 @@ export function parseQiguangPricingResponse(
                     : undefined;
             const displayName = String(item?.display_name || "").trim() || modelName;
             const builtinMatch = QIGUANG_INITIAL_MODELS.find((m) => m.id === id || m.name === modelName);
-            const videoCapabilities = prev?.videoCapabilities || builtinMatch?.videoCapabilities;
+            const liveCaps = capability === "video" ? extractLiveVideoCapabilities(item, modelName) : undefined;
+            const videoCapabilities = liveCaps || prev?.videoCapabilities || builtinMatch?.videoCapabilities;
             models.push({
                 id,
                 name: modelName,
@@ -559,6 +555,59 @@ export function isLegacyPlaceholderQiguangChannel(channel: Partial<ModelChannel>
         (m) => (m.id && LEGACY_FAKE_IDS.has(m.id)) || (m.group && LEGACY_FAKE_GROUPS.has(m.group)),
     );
     return hasOldPlaceholder || hasDemoFakeModels;
+}
+
+function extractLiveVideoCapabilities(item: QiguangPricingModelItem, modelName: string): ChannelVideoCapabilities | undefined {
+    const hasLive =
+        (Array.isArray(item.resolutions) && item.resolutions.length > 0) ||
+        Array.isArray(item.aspect_ratios) ||
+        typeof item.supports_video_edit === "boolean" ||
+        typeof item.supports_references === "boolean";
+    if (!hasLive) return undefined;
+
+    const mLow = modelName.trim().toLowerCase();
+    const caps: ChannelVideoCapabilities = {};
+    if (Array.isArray(item.resolutions) && item.resolutions.length > 0) {
+        const mapped = item.resolutions
+            .map((r) => String(r || "").trim().toLowerCase().replace(/p$/i, ""))
+            .filter(Boolean);
+        if (mapped.length > 0) caps.resolutions = [...new Set(mapped)];
+    }
+    if (Array.isArray(item.aspect_ratios) && item.aspect_ratios.length > 0) {
+        const ars = item.aspect_ratios.map((a) => String(a || "").trim().toLowerCase());
+        caps.supportsAdaptiveRatio = ars.includes("adaptive") || ars.includes("auto");
+    }
+    if (typeof item.supports_video_edit === "boolean") {
+        caps.supportsVideoEdit = item.supports_video_edit;
+        if (item.supports_video_edit) {
+            const editRes = (caps.resolutions || []).filter((r) => r === "480" || r === "720");
+            if (editRes.length > 0) caps.videoEditResolutions = editRes;
+            caps.videoEditLocksAdaptiveRatio = Boolean(caps.supportsAdaptiveRatio);
+        }
+    }
+    if (mLow.startsWith("kling-4.5")) {
+        caps.supportsAudio = false;
+        caps.supportsVideoEdit = false;
+        const modes: ChannelVideoMode[] = mLow.includes("preview") || mLow === "kling-4.5-1080" || mLow === "kling-4.5-480"
+            ? ["frames"]
+            : ["frames", "reference"];
+        caps.modes = modes;
+    } else if (mLow.startsWith("happywan")) {
+        caps.modes = ["reference"];
+        caps.supportsVideoEdit = false;
+    } else if (caps.supportsVideoEdit) {
+        const nonFrame =
+            mLow === "seedance-2.5-flash" ||
+            mLow === "seedance-2.5-flash-pack" ||
+            mLow === "seedance-2.0-fast" ||
+            mLow === "seedance-2.0-fast-pack" ||
+            mLow === "seedance-2.0-mini" ||
+            mLow === "seedance2.5-flash-a" ||
+            mLow === "seedance2.0-fast-a" ||
+            mLow === "seedance2.0-mini-a";
+        caps.modes = nonFrame ? ["reference", "video_edit"] : ["frames", "reference", "video_edit"];
+    }
+    return caps;
 }
 
 function extractItemPricing(item: QiguangPricingModelItem, groupRatio?: number): ChannelModelPricing | undefined {

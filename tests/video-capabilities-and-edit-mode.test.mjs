@@ -438,7 +438,7 @@ test("MCP list_models 暴露 videoCapabilities 且工具 schema 支持 video_edi
         }
     }
     const scrubbed = scrubModelsManifest(manifest, manifest.defaultModels);
-    const seedance25 = scrubbed.models.find((m) => m.modelName === "seedance2.5-A");
+    const seedance25 = scrubbed.models.find((m) => m.modelName === "seedance-2.5");
     const happywan = scrubbed.models.find((m) => m.modelName === "happywan");
 
     assert.equal(seedance25.videoCapabilities.supportsVideoEdit, true);
@@ -449,4 +449,118 @@ test("MCP list_models 暴露 videoCapabilities 且工具 schema 支持 video_edi
 
     const genVideoTool = AGENT_TOOLS.find((tool) => tool.name === "canvas_generate_video");
     assert.deepEqual(genVideoTool.inputSchema.properties.videoMode.enum, ["frames", "reference", "video_edit"]);
+});
+
+test("新版规范模型名、可灵4.5单图放行及 /api/pricing 实时能力同步回归", async (t) => {
+    const presetMod = await bundleTs("web/src/lib/qiguang-relay-preset.ts", "qg-preset-live-");
+    const videoMod = await bundleTs("web/src/services/api/video.ts", "qg-kling-1img-");
+    const sizeMod = await bundleTs("web/src/lib/media-size.ts", "qg-size-range-");
+    t.after(() => {
+        presetMod.cleanup();
+        videoMod.cleanup();
+        sizeMod.cleanup();
+    });
+
+    // 1. Live capability sync from /api/pricing
+    const parsed = presetMod.mod.parseQiguangPricingResponse({
+        success: true,
+        auto_groups: ["便宜"],
+        usable_group: { 便宜: "便宜" },
+        group_ratio: { 便宜: 1 },
+        data: [
+            {
+                model_name: "kling-4.5-preview",
+                display_name: "Kling 4.5 Preview",
+                media_kind: "video",
+                enable_groups: ["便宜"],
+                quota_type: 0,
+                billing_mode: "tiered_expr",
+                resolution_prices: { "480p": 0.1 },
+                resolutions: ["480p"],
+                aspect_ratios: ["16:9", "9:16", "adaptive"],
+                supports_references: true,
+                supports_video_references: false,
+                supports_video_edit: false,
+            },
+            {
+                model_name: "seedance-2.5",
+                display_name: "Seedance 2.5",
+                media_kind: "video",
+                enable_groups: ["便宜"],
+                quota_type: 0,
+                billing_mode: "tiered_expr",
+                resolution_prices: { "480p": 0.2, "720p": 0.4, "1080p": 0.8 },
+                resolutions: ["480p", "720p", "1080p"],
+                aspect_ratios: ["16:9", "adaptive"],
+                supports_references: true,
+                supports_video_references: true,
+                supports_video_edit: true,
+            },
+        ],
+    });
+    const klingItem = parsed.models.find((m) => m.name === "kling-4.5-preview");
+    assert.deepEqual(klingItem.videoCapabilities.resolutions, ["480"]);
+    assert.equal(klingItem.videoCapabilities.supportsAdaptiveRatio, true);
+    assert.equal(klingItem.videoCapabilities.supportsAudio, false);
+    assert.equal(klingItem.videoCapabilities.supportsVideoEdit, false);
+
+    const sd25Item = parsed.models.find((m) => m.name === "seedance-2.5");
+    assert.equal(sd25Item.videoCapabilities.supportsVideoEdit, true);
+    assert.deepEqual(sd25Item.videoCapabilities.videoEditResolutions, ["480", "720"]);
+
+    // 2. Duration range for canonical names
+    assert.deepEqual(sizeMod.mod.videoSecondsRangeForModel("seedance-2.0"), { min: 4, max: 15 });
+    assert.deepEqual(sizeMod.mod.videoSecondsRangeForModel("kling-4.5-preview"), { min: 4, max: 45 });
+    assert.deepEqual(sizeMod.mod.videoSecondsRangeForModel("pixverse-v1"), { min: 5, max: 60 });
+
+    // 3. kling-4.5-preview allows 1 image (no client-side hard throw) and clamps resolution to 480p
+    let capturedBody = null;
+    const srv = http.createServer(async (req, res) => {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        capturedBody = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ id: "kling_1img_ok", status: "queued" }));
+    });
+    await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+    t.after(() => {
+        srv.closeAllConnections?.();
+        srv.close();
+    });
+    const baseUrl = `http://127.0.0.1:${srv.address().port}`;
+    const task = await videoMod.mod.createVideoGenerationTask(
+        {
+            channelMode: "local",
+            baseUrl,
+            apiKey: "sk-qg",
+            apiFormat: "openai",
+            model: "qiguang-official::kling-4.5-preview@便宜",
+            videoModel: "qiguang-official::kling-4.5-preview@便宜",
+            videoMode: "frames",
+            vquality: "1080",
+            videoAspectRatio: "16:9",
+            size: "1920x1080",
+            videoSeconds: "5",
+            videoGenerateAudio: "false",
+            channels: [
+                {
+                    id: "qiguang-official",
+                    name: "栖光中转站",
+                    enabled: true,
+                    baseUrl,
+                    apiKey: "sk-qg",
+                    apiFormat: "openai",
+                    models: [klingItem],
+                },
+            ],
+            models: [],
+        },
+        "单图生视频测试",
+        [{ id: "img-1", dataUrl: "https://cdn.example.com/first.png" }],
+    );
+    assert.equal(task.id, "kling_1img_ok");
+    assert.equal(capturedBody.resolution, "480p");
+    assert.deepEqual(capturedBody.references, [
+        { type: "image", role: "first_frame", source: "https://cdn.example.com/first.png" },
+    ]);
 });

@@ -37,7 +37,7 @@
 </p>
 
 - 🎬 **直接下载高清视频教程（29.6 MB，1080p）**：[栖光画境-新手详细视频教程.mp4](https://github.com/daudaumarauwalu-lgtm/qiguang-canvas/releases/download/v1.0.2/qiguang-canvas-tutorial-v1.0.2.mp4)
-- 📦 **下载最新 Windows 一键秒装版 / 免安装绿色版**：[前往 Releases 下载最新版（v1.0.4+）](https://github.com/daudaumarauwalu-lgtm/qiguang-canvas/releases/latest)
+- 📦 **下载最新 Windows 一键秒装版 / 免安装绿色版**：[前往 Releases 下载最新版（v1.0.5+）](https://github.com/daudaumarauwalu-lgtm/qiguang-canvas/releases/latest)
 
 ---
 
