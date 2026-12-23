@@ -105,6 +105,7 @@ export const useVersionStore = create<VersionStore>((set, get) => ({
                 const fallbackRepo = getEffectiveGithubRepo(settingsToUse, get().updateResult);
                 const fallbackResult: DesktopUpdateCheckResult = {
                     status: "unreachable",
+                    reason: "network-error",
                     currentVersion: APP_VERSION,
                     latestVersion: get().latestVersion || APP_VERSION,
                     hasUpdate: false,

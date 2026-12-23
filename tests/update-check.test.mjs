@@ -156,3 +156,118 @@ test("本地数据目录初始化自动生成含官方预留渠道的配置文�
         fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
 });
+
+test("GitHub API 限流(403)时自动回退网页版发布入口并正确提取安装包与绿色版（忽略源码包）", async () => {
+    const apiServer = http.createServer((_req, res) => {
+        res.writeHead(403, {
+            "content-type": "application/json",
+            "x-ratelimit-remaining": "0",
+        });
+        res.end(JSON.stringify({ message: "API rate limit exceeded for 1.2.3.4." }));
+    });
+    const webServer = http.createServer((req, res) => {
+        if (req.url === "/demo-owner/qiguang-canvas/releases/latest") {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({
+                tag_name: "v1.3.0",
+                update_url: "/demo-owner/qiguang-canvas/releases/tag/v1.3.0",
+            }));
+            return;
+        }
+        if (req.url === "/demo-owner/qiguang-canvas/releases/expanded_assets/v1.3.0") {
+            res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+            res.end(`
+                <ul>
+                    <li><a href="/demo-owner/qiguang-canvas/releases/download/v1.3.0/qiguang-1.3.0-win-x64.exe"><span>栖光画境-1.3.0-win-x64.exe</span></a></li>
+                    <li><a href="/demo-owner/qiguang-canvas/releases/download/v1.3.0/qiguang-1.3.0-win-x64.zip"><span>栖光画境-1.3.0-win-x64.zip</span></a></li>
+                    <li><a href="/demo-owner/qiguang-canvas/archive/refs/tags/v1.3.0.zip"><span>Source code (zip)</span></a></li>
+                </ul>
+            `);
+            return;
+        }
+        res.writeHead(404);
+        res.end();
+    });
+
+    await new Promise((resolve) => apiServer.listen(0, "127.0.0.1", resolve));
+    await new Promise((resolve) => webServer.listen(0, "127.0.0.1", resolve));
+    const apiPort = apiServer.address().port;
+    const webPort = webServer.address().port;
+
+    try {
+        const result = await checkGithubReleaseUpdate({
+            currentVersion: "v1.0.5",
+            updateConfig: { githubRepo: "demo-owner/qiguang-canvas" },
+            apiBaseUrl: `http://127.0.0.1:${apiPort}`,
+            webBaseUrl: `http://127.0.0.1:${webPort}`,
+        });
+
+        assert.equal(result.status, "has-update");
+        assert.equal(result.hasUpdate, true);
+        assert.equal(result.latestVersion, "v1.3.0");
+        assert.equal(result.htmlUrl, `http://127.0.0.1:${webPort}/demo-owner/qiguang-canvas/releases/tag/v1.3.0`);
+        assert.equal(result.installerName, "栖光画境-1.3.0-win-x64.exe");
+        assert.equal(result.installerUrl, `http://127.0.0.1:${webPort}/demo-owner/qiguang-canvas/releases/download/v1.3.0/qiguang-1.3.0-win-x64.exe`);
+        assert.equal(result.portableName, "栖光画境-1.3.0-win-x64.zip");
+        assert.equal(result.portableUrl, `http://127.0.0.1:${webPort}/demo-owner/qiguang-canvas/releases/download/v1.3.0/qiguang-1.3.0-win-x64.zip`);
+        assert.doesNotMatch(result.portableUrl, /\/archive\/refs\/tags\//);
+    } finally {
+        await new Promise((resolve) => apiServer.close(resolve));
+        await new Promise((resolve) => webServer.close(resolve));
+    }
+});
+
+test("GitHub API 限流(403)且网页版返回相同版本时判定为已是最新版", async () => {
+    const result = await checkGithubReleaseUpdate({
+        currentVersion: "v1.0.5",
+        updateConfig: { githubRepo: "demo-owner/qiguang-canvas" },
+        fetchImpl: async (url) => {
+            if (url.includes("/repos/")) {
+                return new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+                    status: 403,
+                    headers: { "x-ratelimit-remaining": "0" },
+                });
+            }
+            return new Response(JSON.stringify({ tag_name: "v1.0.5" }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+            });
+        },
+    });
+    assert.equal(result.status, "up-to-date");
+    assert.equal(result.hasUpdate, false);
+    assert.equal(result.latestVersion, "v1.0.5");
+});
+
+test("GitHub API 限流(403)且网页版回退也失败时返回 unreachable 与 rate-limited 原因", async () => {
+    const result = await checkGithubReleaseUpdate({
+        currentVersion: "v1.0.5",
+        updateConfig: { githubRepo: "demo-owner/qiguang-canvas" },
+        fetchImpl: async (url) => {
+            if (url.includes("/repos/")) {
+                return new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+                    status: 403,
+                    headers: { "x-ratelimit-remaining": "0" },
+                });
+            }
+            return new Response("Service Unavailable", { status: 503 });
+        },
+    });
+    assert.equal(result.status, "unreachable");
+    assert.equal(result.reason, "rate-limited");
+    assert.match(result.message, /上限|限流|代理/);
+});
+
+test("检查更新网络超时返回 unreachable 与 timeout 原因", async () => {
+    const result = await checkGithubReleaseUpdate({
+        currentVersion: "v1.0.5",
+        updateConfig: { githubRepo: "demo-owner/qiguang-canvas", checkTimeoutMs: 1500 },
+        fetchImpl: async () => {
+            const err = new Error("UPDATE_TIMEOUT");
+            err.name = "AbortError";
+            throw err;
+        },
+    });
+    assert.equal(result.status, "unreachable");
+    assert.equal(result.reason, "timeout");
+});

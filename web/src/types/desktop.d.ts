@@ -64,6 +64,7 @@ export type DesktopChannelTestResult = {
 
 export type DesktopUpdateCheckResult = {
     status: "up-to-date" | "has-update" | "unreachable" | "unconfigured";
+    reason?: "rate-limited" | "timeout" | "http-error" | "network-error";
     currentVersion: string;
     latestVersion: string;
     hasUpdate: boolean;

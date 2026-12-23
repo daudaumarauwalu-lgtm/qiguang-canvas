@@ -68,7 +68,13 @@ export function AppUpdateSettingsPanel() {
     ) : hasNewVersion ? (
         <Tag color="success" className="!m-0">发现新版本 {latestVersion}</Tag>
     ) : updateResult?.status === "unreachable" ? (
-        <Tag color="warning" className="!m-0">暂时连不上 GitHub</Tag>
+        <Tag color="warning" className="!m-0">
+            {updateResult.reason === "rate-limited"
+                ? "当前节点查询受限"
+                : updateResult.reason === "http-error"
+                  ? "GitHub 暂时异常"
+                  : "暂时连不上 GitHub"}
+        </Tag>
     ) : updateResult?.status === "up-to-date" ? (
         <Tag color="green" className="!m-0">已是最新版</Tag>
     ) : (
@@ -149,15 +155,24 @@ export function AppUpdateSettingsPanel() {
                     />
                 )}
 
-                {/* 国内直连 GitHub 超时或不可达 */}
+                {/* 国内直连 GitHub 超时、限流或不可达 */}
                 {updateResult?.status === "unreachable" && (
                     <Alert
                         type="info"
                         showIcon
-                        message="暂时连不上 GitHub（国内网络常见情况），不影响正常使用"
+                        message={
+                            updateResult.reason === "rate-limited"
+                                ? "当前网络节点查询 GitHub 过于频繁（临时限流），不影响正常使用"
+                                : updateResult.reason === "http-error"
+                                  ? "GitHub 更新服务暂时异常，不影响正常使用"
+                                  : "暂时连不上 GitHub（国内网络常见情况），不影响正常使用"
+                        }
                         description={
                             <div className="mt-1 space-y-2">
-                                <div className="text-xs opacity-80">{fallbackNotice || updateResult.message}</div>
+                                {updateResult.message && <div className="text-xs opacity-85">{updateResult.message}</div>}
+                                {fallbackNotice && fallbackNotice !== updateResult.message && (
+                                    <div className="text-xs opacity-75">{fallbackNotice}</div>
+                                )}
                                 <Space wrap>
                                     {fallbackUrl && (
                                         <Button type="primary" size="small" onClick={() => openExternal(fallbackUrl)}>
