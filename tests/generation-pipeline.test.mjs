@@ -286,14 +286,17 @@ test("从 Midjourney 切回普通生图模型保留 2K 与老节点非对齐尺�
     }
 });
 
-test("栖光渠道 Midjourney 垫图编辑先上传素材再请求生图，文字对话优先 /chat/completions 并支持 404 回退 /responses", async () => {
+test("栖光渠道 Midjourney 垫图编辑直接走 multipart /v1/images/edits（不绕路上传图床），文字对话优先 /chat/completions 并支持 404 回退 /responses", async () => {
     const imageBundle = await bundleTsModule("web/src/services/api/image.ts", "qg-img-edit-chat-");
     const configBundle = await bundleTsModule("web/src/stores/use-config-store.ts", "qg-cfg-edit-chat-");
+    const qgMediaBundle = await bundleTsModule("web/src/services/api/qiguang-media.ts", "qg-media-helper-");
     const { requestEdit, requestImageQuestion } = imageBundle.mod;
     const { useConfigStore } = configBundle.mod;
+    const { resolveQiguangReferenceUrl, clearQiguangMediaUploadCache } = qgMediaBundle.mod;
 
     let uploadCount = 0;
-    let mjEditBody = null;
+    let mjEditContentType = "";
+    let mjEditBodyText = "";
     let chatMode = "stream";
     const chatPathsHit = [];
 
@@ -305,9 +308,9 @@ test("栖光渠道 Midjourney 垫图编辑先上传素材再请求生图，文�
             res.end(JSON.stringify({ url: `https://cdn.example.com/upload-${uploadCount}.png` }));
             return;
         }
-        if (req.url === "/v1/images/generations" && req.method === "POST") {
-            const body = JSON.parse((await readReqBuffer(req)).toString("utf8"));
-            mjEditBody = body;
+        if (req.url === "/v1/images/edits" && req.method === "POST") {
+            mjEditContentType = String(req.headers["content-type"] || "");
+            mjEditBodyText = (await readReqBuffer(req)).toString("latin1");
             res.writeHead(200, { "content-type": "application/json" });
             res.end(
                 JSON.stringify({
@@ -359,10 +362,54 @@ test("栖光渠道 Midjourney 垫图编辑先上传素材再请求生图，文�
         const editRes = await requestEdit(mjCfg, "赛博朋克风格", [
             { id: "r1", name: "ref.png", type: "image/png", dataUrl: tinyPngDataUrl },
         ]);
-        assert.equal(uploadCount, 1);
-        assert.deepEqual(mjEditBody.image, ["https://cdn.example.com/upload-1.png"]);
-        assert.equal(mjEditBody.prompt.includes("https://cdn.example.com/upload-1.png"), false, `unexpected duplicated url in prompt: ${mjEditBody.prompt}`);
+        assert.equal(uploadCount, 0, "Midjourney reference edit must NOT detour through /v1/media/upload");
+        assert.match(mjEditContentType, /multipart\/form-data/i);
+        assert.equal(mjEditBodyText.includes('name="image"'), true);
+        assert.equal(mjEditBodyText.includes("--v 8.2"), true);
         assert.equal(editRes.images.length, 4);
+
+        // Verify shared resolveQiguangReferenceUrl helper (passthrough, fresh upload, cache hit)
+        clearQiguangMediaUploadCache();
+        let prepareCalls = 0;
+        const passUrl = await resolveQiguangReferenceUrl({
+            config: { baseUrl: relay.baseUrl, apiKey: mjCfg.apiKey },
+            publicUrl: "https://public.example.com/a.png",
+            cacheKey: "pub:1",
+            defaultFileName: "a.png",
+            prepareFile: async () => {
+                prepareCalls += 1;
+                return new File([Buffer.from("x")], "a.png", { type: "image/png" });
+            },
+        });
+        assert.equal(passUrl, "https://public.example.com/a.png");
+        assert.equal(prepareCalls, 0);
+        assert.equal(uploadCount, 0);
+
+        const freshUrl = await resolveQiguangReferenceUrl({
+            config: { baseUrl: relay.baseUrl, apiKey: mjCfg.apiKey },
+            cacheKey: "vid:local-1",
+            defaultFileName: "ref.mp4",
+            prepareFile: async () => {
+                prepareCalls += 1;
+                return new File([Buffer.from("mp4data")], "ref.mp4", { type: "video/mp4" });
+            },
+        });
+        assert.equal(freshUrl, "https://cdn.example.com/upload-1.png");
+        assert.equal(prepareCalls, 1);
+        assert.equal(uploadCount, 1);
+
+        const cachedUrl = await resolveQiguangReferenceUrl({
+            config: { baseUrl: relay.baseUrl, apiKey: mjCfg.apiKey },
+            cacheKey: "vid:local-1",
+            defaultFileName: "ref.mp4",
+            prepareFile: async () => {
+                prepareCalls += 1;
+                throw new Error("prepareFile must not be called on cache hit");
+            },
+        });
+        assert.equal(cachedUrl, "https://cdn.example.com/upload-1.png");
+        assert.equal(prepareCalls, 1);
+        assert.equal(uploadCount, 1);
 
         const deltas1 = [];
         const text1 = await requestImageQuestion(
@@ -384,8 +431,10 @@ test("栖光渠道 Midjourney 垫图编辑先上传素材再请求生图，文�
         assert.equal(text2, "回退响应成功");
         assert.deepEqual(chatPathsHit, ["/v1/chat/completions", "/v1/responses"]);
     } finally {
+        clearQiguangMediaUploadCache();
         await proxy.close();
         await relay.close();
+        qgMediaBundle.cleanup();
         imageBundle.cleanup();
         configBundle.cleanup();
     }

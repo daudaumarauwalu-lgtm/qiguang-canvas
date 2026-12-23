@@ -11,7 +11,7 @@ import { normalizeImageCount } from "@/lib/platform-model-parameters";
 import { computeMediaSize, inferMediaRatio, inferMediaScale, normalizeValidImageDimensions } from "@/lib/media-size";
 import { isQiguangOfficialChannel } from "@/lib/qiguang-relay-preset";
 import { scheduleQiguangBalanceRefresh } from "@/stores/use-qiguang-balance-store";
-import { getCachedQiguangMediaUrl, isPublicHttpUrl, uploadQiguangMediaFile } from "./qiguang-media";
+import { isPublicHttpUrl, resolveQiguangReferenceUrl } from "./qiguang-media";
 import {
     compileMidjourneyOutboundPrompt,
     expandMidjourneyImagesToFour,
@@ -550,19 +550,15 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
                     options?.onProgress?.({ stage: "preparing", referenceCompleted: completed, referenceTotal: total });
                     return dataUrl;
                 }
-                const cachedUrl = getCachedQiguangMediaUrl(requestConfig, image.storageKey);
-                if (cachedUrl) {
-                    completed += 1;
-                    options?.onProgress?.({ stage: "preparing", referenceCompleted: completed, referenceTotal: total });
-                    return cachedUrl;
-                }
-                const file = preparedFiles?.[idx] || await outboundReferenceImageToFile(image, options);
-                options?.signal?.throwIfAborted();
-                const uploadedUrl = await uploadQiguangMediaFile(requestConfig, file, file.name || "reference.png", {
-                    signal: options?.signal,
-                    channel,
+                const uploadedUrl = await resolveQiguangReferenceUrl({
+                    config: requestConfig,
+                    publicUrl: image.dataUrl,
                     cacheKey: image.storageKey,
+                    channel,
+                    signal: options?.signal,
+                    defaultFileName: "reference.png",
                     skipImageSlim: true,
+                    prepareFile: () => preparedFiles?.[idx] ? Promise.resolve(preparedFiles[idx]) : outboundReferenceImageToFile(image, options),
                 });
                 completed += 1;
                 options?.onProgress?.({ stage: "preparing", referenceCompleted: completed, referenceTotal: total });
@@ -570,42 +566,6 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
             }),
         );
     };
-
-    if (isQiguang && localMjParams) {
-        let settled = false;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-            const refUrls = await resolveEditReferenceUrls();
-            options?.signal?.throwIfAborted();
-            options?.onProgress?.({ stage: "submitting" });
-            timer = globalThis.setTimeout(() => {
-                if (!settled && !options?.signal?.aborted) options?.onProgress?.({ stage: "processing" });
-            }, 150);
-            const mjPrompt = withSystemPrompt(requestConfig, effectiveEditPrompt);
-            const response = await axios.post<ImageApiResponse>(
-                aiApiUrl(requestConfig, "/images/generations"),
-                {
-                    model: requestConfig.model,
-                    prompt: mjPrompt,
-                    n: outboundEditCount,
-                    ...(quality ? { quality } : {}),
-                    ...(requestSize ? { size: requestSize } : {}),
-                    ...(refUrls.length ? { image: refUrls } : {}),
-                },
-                { headers: aiHeaders(requestConfig, "application/json"), signal: options?.signal },
-            );
-            settled = true;
-            if (!options?.signal?.aborted) options?.onProgress?.({ stage: "delivering" });
-            const images = await parseImagePayload(response.data);
-            return finalizeLocalEditImages(images);
-        } catch (error) {
-            throw new Error(readAxiosError(error, apiText("requestFailed")));
-        } finally {
-            settled = true;
-            if (timer !== undefined) globalThis.clearTimeout(timer);
-            scheduleQiguangBalanceRefresh();
-        }
-    }
 
     const formData = new FormData();
     formData.set("model", requestConfig.model);

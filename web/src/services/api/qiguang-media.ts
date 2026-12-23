@@ -309,6 +309,38 @@ async function performQiguangMediaUpload(
     }
 }
 
+export type ResolveQiguangReferenceUrlOptions = {
+    config: Pick<AiConfig, "baseUrl" | "apiKey">;
+    publicUrl?: string;
+    cacheKey?: string;
+    channel?: Partial<ModelChannel>;
+    signal?: AbortSignal;
+    defaultFileName: string;
+    skipImageSlim?: boolean;
+    prepareFile: () => Promise<Blob | File>;
+};
+
+/** Resolve a Qiguang reference image/video/audio asset to a public URL (passthrough -> cache -> prepare & upload). */
+export async function resolveQiguangReferenceUrl(options: ResolveQiguangReferenceUrlOptions): Promise<string> {
+    options.signal?.throwIfAborted();
+    if (isPublicHttpUrl(options.publicUrl)) {
+        return String(options.publicUrl).trim();
+    }
+    const cachedUrl = getCachedQiguangMediaUrl(options.config, options.cacheKey);
+    if (cachedUrl) {
+        return cachedUrl;
+    }
+    const file = await options.prepareFile();
+    options.signal?.throwIfAborted();
+    const filename = (file instanceof File && file.name) || options.defaultFileName;
+    return uploadQiguangMediaFile(options.config, file, filename, {
+        signal: options.signal,
+        channel: options.channel,
+        cacheKey: options.cacheKey,
+        skipImageSlim: options.skipImageSlim,
+    });
+}
+
 /** Upload a local image, video, or audio asset to Qiguang `/v1/media/upload` to obtain a public URL. */
 export async function uploadQiguangMediaFile(
     config: Pick<AiConfig, "baseUrl" | "apiKey">,

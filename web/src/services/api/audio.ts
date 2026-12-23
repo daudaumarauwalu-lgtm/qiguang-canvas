@@ -16,7 +16,7 @@ import { runModelPlugin } from "./model-plugin";
 import { readCanvasOriginal } from "@/services/canvas-original-read";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
-import { getCachedQiguangMediaUrl, humanizeUpstreamRelayError, isPublicHttpUrl, uploadQiguangMediaFile } from "./qiguang-media";
+import { humanizeUpstreamRelayError, isPublicHttpUrl, resolveQiguangReferenceUrl } from "./qiguang-media";
 
 type RequestOptions = {
     signal?: AbortSignal;
@@ -235,29 +235,29 @@ async function resolveAudioGenerationReferences(
         Promise.all(
             images.map(async (image): Promise<{ type: "image"; role: "reference"; source: string }> => {
                 options?.signal?.throwIfAborted();
-                if (isPublicHttpUrl(image.dataUrl)) {
-                    tickRef();
-                    return { type: "image", role: "reference", source: image.dataUrl.trim() };
-                }
                 if (isQiguang) {
-                    const cachedUrl = getCachedQiguangMediaUrl(requestConfig, image.storageKey);
-                    if (cachedUrl) {
-                        tickRef();
-                        return { type: "image", role: "reference", source: cachedUrl };
-                    }
-                    const file = await outboundReferenceImageToFile(image, { signal: options?.signal });
-                    options?.signal?.throwIfAborted();
-                    if (isSeedAudio && file.size > SEED_AUDIO_MAX_IMAGE_BYTES) {
-                        throw new Error(`参考图片「${file.name}」超过音频模型 10 MB 限制，请压缩后再试`);
-                    }
-                    const url = await uploadQiguangMediaFile(requestConfig, file, file.name || "reference.png", {
-                        signal: options?.signal,
-                        channel,
+                    const url = await resolveQiguangReferenceUrl({
+                        config: requestConfig,
+                        publicUrl: image.dataUrl,
                         cacheKey: image.storageKey,
+                        channel,
+                        signal: options?.signal,
+                        defaultFileName: "reference.png",
                         skipImageSlim: true,
+                        prepareFile: async () => {
+                            const file = await outboundReferenceImageToFile(image, { signal: options?.signal });
+                            if (isSeedAudio && file.size > SEED_AUDIO_MAX_IMAGE_BYTES) {
+                                throw new Error(`参考图片「${file.name}」超过音频模型 10 MB 限制，请压缩后再试`);
+                            }
+                            return file;
+                        },
                     });
                     tickRef();
                     return { type: "image", role: "reference", source: url };
+                }
+                if (isPublicHttpUrl(image.dataUrl)) {
+                    tickRef();
+                    return { type: "image", role: "reference", source: image.dataUrl.trim() };
                 }
                 const dataUrl = await outboundReferenceImageToDataUrl(image, { signal: options?.signal });
                 options?.signal?.throwIfAborted();
@@ -268,24 +268,32 @@ async function resolveAudioGenerationReferences(
         Promise.all(
             videos.map(async (video): Promise<{ type: "video"; role: "reference"; source: string }> => {
                 options?.signal?.throwIfAborted();
+                if (isQiguang) {
+                    const source = await resolveQiguangReferenceUrl({
+                        config: requestConfig,
+                        publicUrl: video.url,
+                        cacheKey: video.storageKey,
+                        channel,
+                        signal: options?.signal,
+                        defaultFileName: "ref.mp4",
+                        prepareFile: () =>
+                            outboundReferenceVideoToFile(video, {
+                                signal: options?.signal,
+                                fallbackErrorMessage: apiText("invalidReferenceVideo"),
+                            }),
+                    });
+                    tickRef();
+                    return { type: "video", role: "reference", source };
+                }
                 if (isPublicHttpUrl(video.url)) {
                     tickRef();
                     return { type: "video", role: "reference", source: String(video.url).trim() };
-                }
-                if (isQiguang) {
-                    const cachedUrl = getCachedQiguangMediaUrl(requestConfig, video.storageKey);
-                    if (cachedUrl) {
-                        tickRef();
-                        return { type: "video", role: "reference", source: cachedUrl };
-                    }
                 }
                 const file = await outboundReferenceVideoToFile(video, {
                     signal: options?.signal,
                     fallbackErrorMessage: apiText("invalidReferenceVideo"),
                 });
-                const source = isQiguang
-                    ? await uploadQiguangMediaFile(requestConfig, file, file.name, { signal: options?.signal, channel, cacheKey: video.storageKey })
-                    : await readFileAsDataUrl(file, { signal: options?.signal });
+                const source = await readFileAsDataUrl(file, { signal: options?.signal });
                 tickRef();
                 return { type: "video", role: "reference", source };
             }),
@@ -293,35 +301,42 @@ async function resolveAudioGenerationReferences(
         Promise.all(
             audios.map(async (audio): Promise<{ type: "audio"; role: "reference"; source: string }> => {
                 options?.signal?.throwIfAborted();
+                const prepareAudioFile = async () => {
+                    let blob = options?.readReferenceAudio
+                        ? await options.readReferenceAudio(audio, options.signal ?? new AbortController().signal)
+                        : audio.storageKey
+                          ? await readCanvasOriginal(audio.storageKey, { kind: "audio", content: audio.url, signal: options?.signal })
+                          : null;
+                    options?.signal?.throwIfAborted();
+                    if (!blob && audio.url) {
+                        const res = await fetch(withLocalProxy(audio.url), { signal: options?.signal });
+                        if (res.ok) blob = await res.blob();
+                    }
+                    if (!blob?.size) throw new Error("声音样本读取失败");
+                    if (isSeedAudio && blob.size > SEED_AUDIO_MAX_AUDIO_BYTES) {
+                        throw new Error(`参考音频「${audio.name || "声音样本"}」超过音频模型 15 MB 限制，请裁剪或压缩后再试`);
+                    }
+                    return new File([blob], audio.name || "ref.mp3", { type: audio.type || blob.type || "audio/mpeg" });
+                };
+                if (isQiguang) {
+                    const source = await resolveQiguangReferenceUrl({
+                        config: requestConfig,
+                        publicUrl: audio.url,
+                        cacheKey: audio.storageKey,
+                        channel,
+                        signal: options?.signal,
+                        defaultFileName: "ref.mp3",
+                        prepareFile: prepareAudioFile,
+                    });
+                    tickRef();
+                    return { type: "audio", role: "reference", source };
+                }
                 if (isPublicHttpUrl(audio.url)) {
                     tickRef();
                     return { type: "audio", role: "reference", source: String(audio.url).trim() };
                 }
-                if (isQiguang) {
-                    const cachedUrl = getCachedQiguangMediaUrl(requestConfig, audio.storageKey);
-                    if (cachedUrl) {
-                        tickRef();
-                        return { type: "audio", role: "reference", source: cachedUrl };
-                    }
-                }
-                let blob = options?.readReferenceAudio
-                    ? await options.readReferenceAudio(audio, options.signal ?? new AbortController().signal)
-                    : audio.storageKey
-                      ? await readCanvasOriginal(audio.storageKey, { kind: "audio", content: audio.url, signal: options?.signal })
-                      : null;
-                options?.signal?.throwIfAborted();
-                if (!blob && audio.url) {
-                    const res = await fetch(withLocalProxy(audio.url), { signal: options?.signal });
-                    if (res.ok) blob = await res.blob();
-                }
-                if (!blob?.size) throw new Error("声音样本读取失败");
-                if (isSeedAudio && blob.size > SEED_AUDIO_MAX_AUDIO_BYTES) {
-                    throw new Error(`参考音频「${audio.name || "声音样本"}」超过音频模型 15 MB 限制，请裁剪或压缩后再试`);
-                }
-                const file = new File([blob], audio.name || "ref.mp3", { type: audio.type || blob.type || "audio/mpeg" });
-                const source = isQiguang
-                    ? await uploadQiguangMediaFile(requestConfig, file, file.name, { signal: options?.signal, channel, cacheKey: audio.storageKey })
-                    : await readFileAsDataUrl(file, { signal: options?.signal });
+                const file = await prepareAudioFile();
+                const source = await readFileAsDataUrl(file, { signal: options?.signal });
                 tickRef();
                 return { type: "audio", role: "reference", source };
             }),

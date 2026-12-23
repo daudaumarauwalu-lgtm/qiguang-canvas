@@ -9,7 +9,7 @@ import { isQiguangOfficialChannel } from "@/lib/qiguang-relay-preset";
 import { scheduleQiguangBalanceRefresh } from "@/stores/use-qiguang-balance-store";
 import { outboundReferenceImageToDataUrl, outboundReferenceImageToFile } from "@/lib/outbound-image-slim";
 import { outboundReferenceVideoToFile } from "@/lib/outbound-video-slim";
-import { humanizeUpstreamRelayError, isPublicHttpUrl, getCachedQiguangMediaUrl, uploadQiguangMediaFile } from "./qiguang-media";
+import { humanizeUpstreamRelayError, resolveQiguangReferenceUrl } from "./qiguang-media";
 import { getMediaBlob, isMediaFetchAccessError, readMediaMeta, resolveMediaUrl, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import type { SegmentedDownloadProgress } from "@/services/segmented-media-download";
 import { canvasCloudMediaContentPathForStorageKey } from "@/services/canvas-cloud-media-identity";
@@ -544,70 +544,52 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
         const [imageUrls, videoUrls, audioUrls] = await Promise.all([
             Promise.all(
                 references.map(async (image) => {
-                    if (isPublicHttpUrl(image.dataUrl)) {
-                        tickRef();
-                        return image.dataUrl.trim();
-                    }
-                    const cachedUrl = getCachedQiguangMediaUrl(config, image.storageKey);
-                    if (cachedUrl) {
-                        tickRef();
-                        return cachedUrl;
-                    }
-                    const file = await outboundReferenceImageToFile(image, options);
-                    options?.signal?.throwIfAborted();
-                    const uploadedUrl = await uploadQiguangMediaFile(config, file, file.name || "reference.png", {
-                        signal: options?.signal,
-                        channel,
+                    const url = await resolveQiguangReferenceUrl({
+                        config,
+                        publicUrl: image.dataUrl,
                         cacheKey: image.storageKey,
+                        channel,
+                        signal: options?.signal,
+                        defaultFileName: "reference.png",
                         skipImageSlim: true,
+                        prepareFile: () => outboundReferenceImageToFile(image, options),
                     });
                     tickRef();
-                    return uploadedUrl;
+                    return url;
                 }),
             ),
             Promise.all(
                 refVideos.map(async (video) => {
-                    if (isPublicHttpUrl(video.url)) {
-                        tickRef();
-                        return String(video.url).trim();
-                    }
-                    const cachedUrl = getCachedQiguangMediaUrl(config, video.storageKey);
-                    if (cachedUrl) {
-                        tickRef();
-                        return cachedUrl;
-                    }
-                    const file = await outboundReferenceVideoToFile(video, {
-                        signal: options?.signal,
-                        fallbackErrorMessage: apiText("invalidReferenceVideo"),
-                    });
-                    const uploadedUrl = await uploadQiguangMediaFile(config, file, file.name || "ref.mp4", {
-                        signal: options?.signal,
-                        channel,
+                    const url = await resolveQiguangReferenceUrl({
+                        config,
+                        publicUrl: video.url,
                         cacheKey: video.storageKey,
+                        channel,
+                        signal: options?.signal,
+                        defaultFileName: "ref.mp4",
+                        prepareFile: () =>
+                            outboundReferenceVideoToFile(video, {
+                                signal: options?.signal,
+                                fallbackErrorMessage: apiText("invalidReferenceVideo"),
+                            }),
                     });
                     tickRef();
-                    return uploadedUrl;
+                    return url;
                 }),
             ),
             Promise.all(
                 refAudios.map(async (audio) => {
-                    if (isPublicHttpUrl(audio.url)) {
-                        tickRef();
-                        return String(audio.url).trim();
-                    }
-                    const cachedUrl = getCachedQiguangMediaUrl(config, audio.storageKey);
-                    if (cachedUrl) {
-                        tickRef();
-                        return cachedUrl;
-                    }
-                    const file = await referenceMediaToFile(audio, "ref.mp3", "invalidReferenceAudio", options);
-                    const uploadedUrl = await uploadQiguangMediaFile(config, file, file.name || "ref.mp3", {
-                        signal: options?.signal,
-                        channel,
+                    const url = await resolveQiguangReferenceUrl({
+                        config,
+                        publicUrl: audio.url,
                         cacheKey: audio.storageKey,
+                        channel,
+                        signal: options?.signal,
+                        defaultFileName: "ref.mp3",
+                        prepareFile: () => referenceMediaToFile(audio, "ref.mp3", "invalidReferenceAudio", options),
                     });
                     tickRef();
-                    return uploadedUrl;
+                    return url;
                 }),
             ),
         ]);
