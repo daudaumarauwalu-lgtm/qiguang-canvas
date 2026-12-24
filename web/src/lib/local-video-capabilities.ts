@@ -11,6 +11,7 @@ export type LocalVideoCapabilities = {
     videoEditLocksAdaptiveRatio: boolean;
     videoEditLocksAdaptiveResolution: boolean;
     supportsAudio: boolean;
+    maxImages?: number;
 };
 
 const RESOLUTION_ORDER = ["480", "720", "1080", "4k"] as const;
@@ -59,6 +60,7 @@ export function resolveLocalVideoCapabilities(
     let videoEditLocksAdaptiveRatio = false;
     let videoEditLocksAdaptiveResolution = false;
     let supportsAudio = true;
+    let maxImages: number | undefined;
     let defaultModes: ChannelVideoMode[] | null = null;
 
     if (
@@ -96,17 +98,33 @@ export function resolveLocalVideoCapabilities(
         supportsAdaptiveRatio = false;
         supportsVideoEdit = false;
         defaultModes = ["reference"];
+    } else if (rawName === "muse-video-2.0" || rawName === "muse-video-2.0-edit" || rawName === "muse-video-2.0-extend") {
+        resolutions = ["720"];
+        supportsAdaptiveRatio = false;
+        supportsVideoEdit = true;
+        videoEditResolutions = ["720"];
+        videoEditLocksAdaptiveRatio = false;
+        defaultModes = ["frames", "reference", "video_edit"];
     } else if (rawName === "kling-4.5-1080") {
         resolutions = ["1080"];
         supportsAdaptiveRatio = true;
         supportsVideoEdit = false;
         supportsAudio = false;
+        maxImages = 2;
         defaultModes = ["frames"];
     } else if (rawName === "kling-4.5-480" || rawName === "kling-4.5-preview") {
         resolutions = ["480"];
         supportsAdaptiveRatio = true;
         supportsVideoEdit = false;
         supportsAudio = false;
+        maxImages = 2;
+        defaultModes = ["frames"];
+    } else if (rawName === "kling-4.5-pack") {
+        resolutions = priceKeys.length ? priceKeys : ["480", "1080"];
+        supportsAdaptiveRatio = false;
+        supportsVideoEdit = false;
+        supportsAudio = false;
+        maxImages = 2;
         defaultModes = ["frames"];
     } else if (rawName.startsWith("kling-4.5")) {
         resolutions = priceKeys.length ? priceKeys : ["480", "1080"];
@@ -114,6 +132,7 @@ export function resolveLocalVideoCapabilities(
         supportsVideoEdit = false;
         supportsAudio = false;
         defaultModes = rawName.includes("preview") ? ["frames"] : ["frames", "reference"];
+        if (rawName.includes("preview")) maxImages = 2;
     } else if (DEDICATED_VIDEO_EDIT_RE.test(rawName)) {
         resolutions = priceKeys.length ? priceKeys : ["480", "720", "1080"];
         supportsAdaptiveRatio = true;
@@ -156,6 +175,7 @@ export function resolveLocalVideoCapabilities(
         if (explicit.videoEditLocksAdaptiveRatio !== undefined) videoEditLocksAdaptiveRatio = explicit.videoEditLocksAdaptiveRatio;
         if (explicit.videoEditLocksAdaptiveResolution !== undefined) videoEditLocksAdaptiveResolution = explicit.videoEditLocksAdaptiveResolution;
         if (explicit.supportsAudio !== undefined) supportsAudio = explicit.supportsAudio;
+        if (explicit.maxImages !== undefined && explicit.maxImages > 0) maxImages = Math.floor(explicit.maxImages);
         if (explicit.modes?.includes("video_edit")) supportsVideoEdit = true;
     }
 
@@ -194,6 +214,7 @@ export function resolveLocalVideoCapabilities(
         videoEditLocksAdaptiveRatio,
         videoEditLocksAdaptiveResolution,
         supportsAudio,
+        ...(maxImages !== undefined ? { maxImages } : {}),
     };
 }
 

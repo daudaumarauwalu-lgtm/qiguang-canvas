@@ -443,7 +443,7 @@ export function resolveVideoAudioRequestFields(modelName: string, generateAudio:
 function isUnsupportedAudioParamError(error: unknown): boolean {
     if (!axios.isAxiosError(error)) return false;
     const status = error.response?.status;
-    if (status !== 400 && status !== 422) return false;
+    if (status !== 400 && status !== 422 && status !== 502) return false;
     const raw = typeof error.response?.data === "string"
         ? error.response.data
         : (() => {
@@ -454,6 +454,8 @@ function isUnsupportedAudioParamError(error: unknown): boolean {
               }
           })();
     const detail = `${raw} ${error.message || ""}`;
+    if (/does\s+not\s+support\s+these\s+generation\s+controls/i.test(detail)) return true;
+    if (status === 502) return false;
     if (!/(generate_audio|generateAudio|enable_audio|\bsound\b|\baudio\b)/i.test(detail)) return false;
     return /(unknown|invalid|unsupported|unexpected|not\s+allowed|additional|unrecognized|extra\s+inputs|cannot\s+find|no\s+such|不允许|不支持|未知)/i.test(detail);
 }
@@ -528,8 +530,21 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     if (isQiguang) {
         const isKling45 = rawModelLower.startsWith("kling-4.5");
         const isQiguangEdit = mode === "video_edit" && QIGUANG_VIDEO_EDIT_MODELS.has(rawModelLower);
+        const klingMaxImages =
+            caps.maxImages ??
+            (rawModelLower === "kling-4.5-pack" ||
+            rawModelLower === "kling-4.5-1080" ||
+            rawModelLower === "kling-4.5-480" ||
+            rawModelLower === "kling-4.5-preview"
+                ? 2
+                : undefined);
         if (isKling45 && refAudios.length > 0) {
             throw new Error("可灵 4.5 不支持参考音频，请断开音频连线后重试");
+        }
+        if (isKling45 && klingMaxImages && references.length > klingMaxImages) {
+            throw new Error(
+                `该可灵 4.5 模型仅支持首帧或首尾帧（最多 ${klingMaxImages} 张图片），当前连接了 ${references.length} 张图片，请断开多余图片连线后重试`,
+            );
         }
         if (isQiguangEdit) {
             if (refVideos.length !== 1) {

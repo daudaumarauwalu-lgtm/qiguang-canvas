@@ -121,7 +121,7 @@ export function CanvasBackgroundDownloadRecovery({
             data-background-download-recovery={kind}
             data-recovery-variant="overlay"
             role="status"
-            className="absolute right-2.5 top-2.5 z-20 flex max-w-[calc(100%-20px)] flex-wrap items-center gap-1 rounded-full bg-red-950/85 px-2 py-1 text-[11px] font-medium text-red-100 shadow-sm backdrop-blur-sm"
+            className="absolute left-2.5 top-2.5 z-20 flex max-w-[calc(100%-64px)] flex-wrap items-center gap-1 rounded-full bg-red-950/85 px-2 py-1 text-[11px] font-medium text-red-100 shadow-sm backdrop-blur-sm"
             title={`${reason} · 临时链接可能过期，可只重试下载（不重新生成）或打开原链接另存为`}
             onPointerDown={stopPropagation}
             onMouseDown={stopPropagation}

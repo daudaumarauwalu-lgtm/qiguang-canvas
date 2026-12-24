@@ -52,6 +52,7 @@ export type QiguangPricingModelItem = {
     supports_references?: boolean;
     supports_video_references?: boolean;
     supports_video_edit?: boolean;
+    max_images?: number;
 };
 
 export type QiguangPricingResponse = {
@@ -585,12 +586,20 @@ function extractLiveVideoCapabilities(item: QiguangPricingModelItem, modelName: 
             caps.videoEditLocksAdaptiveRatio = Boolean(caps.supportsAdaptiveRatio);
         }
     }
+    if (typeof item.max_images === "number" && Number.isFinite(item.max_images) && item.max_images > 0) {
+        caps.maxImages = Math.floor(item.max_images);
+    }
     if (mLow.startsWith("kling-4.5")) {
         caps.supportsAudio = false;
         caps.supportsVideoEdit = false;
-        const modes: ChannelVideoMode[] = mLow.includes("preview") || mLow === "kling-4.5-1080" || mLow === "kling-4.5-480"
-            ? ["frames"]
-            : ["frames", "reference"];
+        const limitTwoImages =
+            mLow === "kling-4.5-pack" ||
+            mLow.includes("preview") ||
+            mLow === "kling-4.5-1080" ||
+            mLow === "kling-4.5-480" ||
+            (caps.maxImages !== undefined && caps.maxImages <= 2);
+        const modes: ChannelVideoMode[] = limitTwoImages ? ["frames"] : ["frames", "reference"];
+        if (limitTwoImages) caps.maxImages = 2;
         caps.modes = modes;
     } else if (mLow.startsWith("happywan")) {
         caps.modes = ["reference"];

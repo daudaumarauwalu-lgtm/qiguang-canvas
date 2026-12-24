@@ -1,15 +1,51 @@
 import { slimOutboundReferenceImageBlob } from "@/lib/outbound-image-slim";
-import { buildApiUrl, buildChannelRequestHeaders, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
+import { buildApiUrl, buildChannelRequestHeaders, withLocalProxy, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 
 const UPSTREAM_CHANNEL_KEY_MISSING_RE = /尚未配置上游渠道\s*Key|未配置上游渠道/i;
 const UPSTREAM_CHANNEL_HINT = "（您的软件密钥已生效；这是中转站后台暂未给该模型配置供货渠道密钥，请先切换其他模型或联系站长在后台补齐）";
 
 const UPLOAD_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const MAX_UPLOAD_CACHE_ENTRIES = 200;
-const MAX_CONTENT_HASH_BYTES = 32 * 1024 * 1024;
+const MAX_CONTENT_HASH_BYTES = 64 * 1024 * 1024;
+const DIRECT_UPLOAD_MAX_BYTES = 64 * 1024 * 1024;
+const DIRECT_UNAVAILABLE_TTL_MS = 5 * 60 * 1000;
 const IMAGE_FILENAME_RE = /\.(png|jpe?g|webp|bmp)$/i;
 const MAX_CONCURRENT_UPLOADS = 2;
 const MAX_UPLOAD_429_RETRIES = 2;
+
+const DIRECT_MIME_TO_KIND: Record<string, "images" | "videos" | "audios"> = {
+    "image/jpeg": "images",
+    "image/png": "images",
+    "image/webp": "images",
+    "image/gif": "images",
+    "video/mp4": "videos",
+    "video/quicktime": "videos",
+    "video/webm": "videos",
+    "audio/mpeg": "audios",
+    "audio/mp4": "audios",
+    "audio/wav": "audios",
+    "audio/x-wav": "audios",
+    "audio/x-m4a": "audios",
+    "audio/aac": "audios",
+};
+
+const EXT_TO_DIRECT_MIME: Record<string, string> = {
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    png: "image/png",
+    webp: "image/webp",
+    gif: "image/gif",
+    mp4: "video/mp4",
+    m4v: "video/mp4",
+    mov: "video/quicktime",
+    webm: "video/webm",
+    mp3: "audio/mpeg",
+    m4a: "audio/mp4",
+    wav: "audio/wav",
+    aac: "audio/aac",
+};
+
+const directUnavailableCache = new Map<string, number>();
 
 let activeUploadSlots = 0;
 const uploadSlotWaiters: Array<() => void> = [];
@@ -206,6 +242,158 @@ export function getCachedQiguangMediaUrl(
 export function clearQiguangMediaUploadCache(): void {
     uploadUrlCache.clear();
     inFlightUploads.clear();
+    directUnavailableCache.clear();
+}
+
+function normalizeDirectOrigin(baseUrl: string): string {
+    return String(baseUrl || "").trim().replace(/\/+$/, "").replace(/\/v1$/i, "");
+}
+
+function resolveDirectUploadMeta(blob: Blob, filename: string): { kind: "images" | "videos" | "audios"; contentType: string } | null {
+    let mime = String(blob.type || "").split(";")[0].trim().toLowerCase();
+    if (mime === "image/jpg") mime = "image/jpeg";
+    if (mime === "audio/mp3") mime = "audio/mpeg";
+    if (!DIRECT_MIME_TO_KIND[mime]) {
+        const extMatch = String(filename || "").trim().toLowerCase().match(/\.([a-z0-9]+)$/);
+        if (extMatch && EXT_TO_DIRECT_MIME[extMatch[1]]) {
+            mime = EXT_TO_DIRECT_MIME[extMatch[1]];
+        }
+    }
+    const kind = DIRECT_MIME_TO_KIND[mime];
+    if (!kind) return null;
+    return { kind, contentType: mime };
+}
+
+function isAllowedDirectPutUrl(rawUrl: string): boolean {
+    try {
+        const u = new URL(rawUrl);
+        if (u.username || u.password || u.hash) return false;
+        if (u.protocol === "https:") {
+            if (u.port && u.port !== "443") return false;
+            return /^[a-z0-9.-]+\.r2\.cloudflarestorage\.com$/i.test(u.hostname) && Boolean(u.search);
+        }
+        // Loopback allowed strictly for local automated unit tests
+        if (u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost")) {
+            return true;
+        }
+        return false;
+    } catch {
+        return false;
+    }
+}
+
+class DirectUploadFatalError extends Error {}
+
+/**
+ * Attempt Qiguang direct object-storage upload (`/qiguang/api/media/direct/init` -> uncredentialed R2 PUT -> `/complete`)
+ * to bypass cross-border proxy timeouts and 32 MB intermediary truncation.
+ * Returns `null` when unavailable so caller can fall back to legacy `POST /v1/media/upload`.
+ */
+async function tryDirectQiguangMediaUpload(
+    config: Pick<AiConfig, "baseUrl" | "apiKey">,
+    blob: Blob,
+    filename: string,
+    signal: AbortSignal,
+): Promise<string | null> {
+    if (!blob.size || blob.size >= DIRECT_UPLOAD_MAX_BYTES) return null;
+    const meta = resolveDirectUploadMeta(blob, filename);
+    if (!meta) return null;
+    const originBase = normalizeDirectOrigin(config.baseUrl);
+    if (!originBase) return null;
+    const unavailableUntil = directUnavailableCache.get(originBase);
+    if (unavailableUntil && Date.now() < unavailableUntil) return null;
+    const sha256 = await computeBlobSha256(blob, signal);
+    if (!sha256) return null;
+
+    const authHeaders = {
+        Authorization: `Bearer ${config.apiKey}`,
+        "Content-Type": "application/json",
+    };
+
+    try {
+        signal.throwIfAborted();
+        const initResp = await fetch(withLocalProxy(`${originBase}/qiguang/api/media/direct/init`), {
+            method: "POST",
+            headers: authHeaders,
+            body: JSON.stringify({
+                kind: meta.kind,
+                size: blob.size,
+                content_type: meta.contentType,
+                sha256,
+            }),
+            signal,
+        });
+        const initJson = (await initResp.json().catch(() => ({}))) as Record<string, unknown>;
+        const initErrObj = initJson.error && typeof initJson.error === "object" ? (initJson.error as Record<string, unknown>) : null;
+        const initMsg = String(initErrObj?.message || initJson.message || "").trim();
+
+        if (initResp.status === 401) {
+            throw new DirectUploadFatalError(initMsg || "请使用有效的栖光 API Key。");
+        }
+        if (initResp.status === 403 && /额度不足|余额不足/.test(initMsg)) {
+            throw new DirectUploadFatalError(initMsg);
+        }
+        if (initResp.status === 404 || initResp.status === 405) {
+            directUnavailableCache.set(originBase, Date.now() + DIRECT_UNAVAILABLE_TTL_MS);
+            return null;
+        }
+        if (!initResp.ok || initJson.ok !== true) {
+            return null;
+        }
+        if (initJson.reused === true && typeof initJson.url === "string" && isPublicHttpUrl(initJson.url)) {
+            return initJson.url.trim();
+        }
+        const uploadUrl = typeof initJson.upload_url === "string" ? initJson.upload_url.trim() : "";
+        const uploadId = typeof initJson.upload_id === "string" ? initJson.upload_id : "";
+        const rawPutHeaders =
+            initJson.headers && typeof initJson.headers === "object" && !Array.isArray(initJson.headers)
+                ? (initJson.headers as Record<string, unknown>)
+                : null;
+        if (initJson.method !== "PUT" || !uploadId || !rawPutHeaders || !isAllowedDirectPutUrl(uploadUrl)) {
+            return null;
+        }
+        const putHeaders: Record<string, string> = {};
+        for (const [k, v] of Object.entries(rawPutHeaders)) {
+            if (!/^(content-type|x-amz-meta-[a-z0-9-]+)$/i.test(k) || typeof v !== "string" || /[\r\n]/.test(v)) {
+                return null;
+            }
+            putHeaders[k] = v;
+        }
+        // Uncredentialed PUT straight to object storage: never forward gateway Authorization or custom headers.
+        const proxiedPutUrl = withLocalProxy(uploadUrl);
+        if (proxiedPutUrl !== uploadUrl) {
+            putHeaders["x-qiguang-timeout-ms"] = "540000";
+        }
+        signal.throwIfAborted();
+        const putResp = await fetch(proxiedPutUrl, {
+            method: "PUT",
+            headers: putHeaders,
+            body: blob,
+            signal,
+        });
+        if (!putResp.ok) {
+            return null;
+        }
+
+        signal.throwIfAborted();
+        const completeResp = await fetch(withLocalProxy(`${originBase}/qiguang/api/media/direct/complete`), {
+            method: "POST",
+            headers: authHeaders,
+            body: JSON.stringify({ upload_id: uploadId }),
+            signal,
+        });
+        const completeJson = (await completeResp.json().catch(() => ({}))) as Record<string, unknown>;
+        if (!completeResp.ok || completeJson.ok !== true) {
+            return null;
+        }
+        const readyUrl = typeof completeJson.url === "string" ? completeJson.url.trim() : "";
+        return isPublicHttpUrl(readyUrl) ? readyUrl : null;
+    } catch (error) {
+        if (signal.aborted || error instanceof DirectUploadFatalError) {
+            throw error;
+        }
+        return null;
+    }
 }
 
 /** Invalidate cached uploaded media URLs matching a storageKey/cacheKey across all channels. */
@@ -254,6 +442,12 @@ async function performQiguangMediaUpload(
     const targetUrl = buildApiUrl(config.baseUrl, "/media/upload");
     const releaseSlot = await acquireUploadSlot(signal);
     try {
+        // Explicit fallback policy: try direct object-storage upload first for <64 MiB files to avoid
+        // cross-border proxy timeouts and 32 MB truncation; fall back to /v1/media/upload if unsupported.
+        const directUrl = await tryDirectQiguangMediaUpload(config, uploadFile, uploadFile.name || outboundName, signal);
+        if (directUrl) {
+            return directUrl;
+        }
         for (let attempt = 0; attempt <= MAX_UPLOAD_429_RETRIES; attempt += 1) {
             signal.throwIfAborted();
             const response = await fetch(targetUrl, {

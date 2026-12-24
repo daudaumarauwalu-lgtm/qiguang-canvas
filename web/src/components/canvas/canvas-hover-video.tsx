@@ -429,7 +429,7 @@ export const CanvasHoverVideo = memo(function CanvasHoverVideo({ storageKey, pre
             <CanvasBackgroundDownloadRecovery src={src} kind="video" hasStorageKey={Boolean(storageKey)} variant="overlay" />
         ) : null}
         {enabled && playRequested && playback.status === "loading" && !displayed && !pending ? <span className="text-xs text-white/70">视频读取中…</span> : null}
-        {enabled && !stopped && playback.status === "error" ? <button type="button" data-canvas-media-control className="absolute z-20 rounded-lg bg-black/70 px-3 py-2 text-xs text-white" onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); requestPlayback(); }}>重试播放</button> : null}
+        {enabled && !stopped && playback.status === "error" ? <button type="button" data-canvas-media-control className="absolute bottom-3 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded-lg bg-black/75 px-3 py-1.5 text-xs text-white shadow-sm backdrop-blur-sm" onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); requestPlayback(); }}>重试播放</button> : null}
     </div>;
 });
 

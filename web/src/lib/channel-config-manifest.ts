@@ -13,6 +13,7 @@ export type ChannelVideoCapabilities = {
     videoEditLocksAdaptiveRatio?: boolean;
     videoEditLocksAdaptiveResolution?: boolean;
     supportsAudio?: boolean;
+    maxImages?: number;
 };
 
 export type CustomModelTemplate = {

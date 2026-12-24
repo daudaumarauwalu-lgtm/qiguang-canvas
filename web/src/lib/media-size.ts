@@ -59,7 +59,8 @@ export const IMAGE_MAX_EDGE = 3840;
 export function videoSecondsRangeForModel(modelName?: string): { min: number; max: number } {
     const raw = String(modelName || "").trim().toLowerCase();
     if (raw.includes("happywan") || raw.includes("kling-4.5")) return { min: 4, max: 45 };
-    if (raw.includes("pixverse") || raw.includes("muse")) return { min: 5, max: 60 };
+    if (raw.includes("muse")) return { min: 4, max: 60 };
+    if (raw.includes("pixverse")) return { min: 5, max: 60 };
     if (
         raw.includes("seedance-2.0") ||
         raw.includes("seedance2.0") ||
