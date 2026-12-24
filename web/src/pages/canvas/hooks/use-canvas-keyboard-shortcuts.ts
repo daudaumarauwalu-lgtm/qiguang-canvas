@@ -29,6 +29,7 @@ export type UseCanvasKeyboardShortcutsParams = {
     deleteNodes: (nodeIds: Set<string>) => void;
     deleteConnection: (connectionId: string) => void;
     cancelPendingConnectionCreate: () => void;
+    cancelCanvasSelection: () => void;
     finishNodeDrag: (clientX?: number, clientY?: number, cancelled?: boolean, allowActivation?: boolean) => void;
     setSelectedNodeIds: Dispatch<SetStateAction<Set<string>>>;
     setSelectedConnectionId: Dispatch<SetStateAction<string | null>>;
@@ -64,6 +65,7 @@ export function useCanvasKeyboardShortcuts({
     deleteNodes,
     deleteConnection,
     cancelPendingConnectionCreate,
+    cancelCanvasSelection,
     finishNodeDrag,
     setSelectedNodeIds,
     setSelectedConnectionId,
@@ -143,8 +145,8 @@ export function useCanvasKeyboardShortcuts({
                 if (pendingConnectionCreateRef.current) { cancelPendingConnectionCreate(); return; }
                 if (batchConnectingRef.current) { setBatchConnecting(null); return; }
                 if (connectingParamsRef.current) { setConnecting(null); return; }
-                if (selectionBoxRef.current) { setSelectionBox(null); return; }
-                if (dragRef.current.gesture.phase !== "idle") { finishNodeDrag(undefined, undefined, false, true); return; }
+                if (selectionBoxRef.current) { cancelCanvasSelection(); return; }
+                if (dragRef.current.gesture.phase !== "idle") { finishNodeDrag(undefined, undefined, true, false); return; }
                 if (isNodeResizing || resizeSession.current) { stopCanvasNodeResizeSession(resizeSession, "cancel"); return; }
                 if (infoNodeId) { setInfoNodeId(null); return; }
                 if (dialogNodeId) { setDialogNodeId(null); return; }
@@ -159,6 +161,7 @@ export function useCanvasKeyboardShortcuts({
     }, [
         batchConnectingRef,
         cancelPendingConnectionCreate,
+        cancelCanvasSelection,
         connectingParamsRef,
         contextMenu,
         deleteConnection,

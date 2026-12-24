@@ -4,6 +4,17 @@ import { CANVAS_SCALE_MIN, zoomCanvasAtPoint } from "@/lib/canvas/canvas-viewpor
 import type { ViewportTransform } from "@/types/canvas";
 
 const SCROLLABLE_UI = "[data-canvas-wheel-capture],[data-canvas-no-zoom],.ant-modal,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown";
+const CONTROL_WHEEL_IGNORE_SELECTOR = '[data-canvas-wheel-capture], [data-canvas-side-panel], .ant-modal-root, .ant-modal, [aria-modal="true"]';
+
+export function shouldIgnoreCanvasControlWheel(
+    target: EventTarget | null,
+    containerRect: Pick<DOMRect, "left" | "right" | "top" | "bottom">,
+    clientX: number,
+    clientY: number,
+) {
+    if (target instanceof Element && target.closest(CONTROL_WHEEL_IGNORE_SELECTOR)) return true;
+    return clientX < containerRect.left || clientX >= containerRect.right || clientY < containerRect.top || clientY >= containerRect.bottom;
+}
 
 export function useCanvasWheelZoom(
     containerRef: RefObject<HTMLDivElement | null>,
@@ -46,10 +57,7 @@ export function useCanvasWheelZoom(
 
         const handleControlWheel = (event: WheelEvent) => {
             if (!event.ctrlKey) return;
-            if (event.target instanceof Element && event.target.closest("[data-canvas-wheel-capture]")) return;
-            const workspace = workspaceRef?.current || container;
-            const rect = workspace.getBoundingClientRect();
-            if (event.clientX < rect.left || event.clientX >= rect.right || event.clientY < rect.top || event.clientY >= rect.bottom) return;
+            if (shouldIgnoreCanvasControlWheel(event.target, container.getBoundingClientRect(), event.clientX, event.clientY)) return;
             // Capture before editors and portalled controls can stop bubbling or trigger browser zoom.
             zoom(event);
             event.stopPropagation();

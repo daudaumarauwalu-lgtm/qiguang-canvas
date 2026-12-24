@@ -291,8 +291,18 @@ function createMainWindow() {
             sandbox: false,
             spellcheck: false,
             backgroundThrottling: false,
+            zoomFactor: 1.0,
         },
     });
+
+    const lockWindowZoom = () => {
+        if (win.isDestroyed()) return;
+        win.webContents.setZoomFactor(1);
+        void win.webContents.setVisualZoomLevelLimits(1, 1).catch(() => {});
+    };
+    lockWindowZoom();
+    win.webContents.on("did-finish-load", lockWindowZoom);
+    win.webContents.on("zoom-changed", lockWindowZoom);
 
     rendererBridgeReady = false;
     rendererCloseHandlerReady = false;

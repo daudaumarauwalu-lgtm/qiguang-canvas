@@ -4,7 +4,7 @@ import { nanoid } from "nanoid";
 
 import type { PendingConnectionCreate } from "@/components/canvas/canvas-create-menus";
 import { findNearestCanvasConnection, isCanvasConnectionSurface } from "@/lib/canvas/canvas-connection-hit-layer";
-import { cloneCanvasNodeForClipboard } from "@/lib/canvas/canvas-node-copy";
+import { cloneCanvasNodeForUser } from "@/lib/canvas/canvas-node-copy";
 import { findContainingGroupId, findGroupDropTarget, snapNodesIntoGroup } from "@/lib/canvas/canvas-node-geometry";
 import { createCanvasNodePointerGesture, reduceCanvasNodePointerGesture } from "@/lib/canvas/canvas-node-pointer-intent";
 import { canvasNodeSnapTargets, snapCanvasNodeMove, type CanvasSnapGuide } from "@/lib/canvas/canvas-node-snap";
@@ -194,6 +194,7 @@ export function useCanvasDragAndSelection({
     }, [nodesRef, selectNodeByEvent, selectedNodeIdsRef, setContextMenu, setDialogNodeId, setHoveredNodeId, setOverviewNodeId, setSelectedConnectionId]);
 
     const pendingSelectionRef = useRef<Set<string> | null>(null);
+    const pendingActivationRef = useRef<{ nodeId: string; modifiersHeld: boolean; historyTrigger: boolean } | null>(null);
     const connectionGeometryRef = useRef({ nodeById, visibleConnections });
     useLayoutEffect(() => {
         connectionGeometryRef.current = { nodeById, visibleConnections };
@@ -217,6 +218,7 @@ export function useCanvasDragAndSelection({
                 event.stopPropagation();
                 containerRef.current?.focus({ preventScroll: true });
                 pendingSelectionRef.current = null;
+                pendingActivationRef.current = null;
                 selectedNodeIdsRef.current = new Set();
                 setSelectedNodeIds(new Set());
                 setSelectedConnectionId(connectionId);
@@ -232,6 +234,11 @@ export function useCanvasDragAndSelection({
             setSelectedConnectionId(null);
             const { nextSelected, soloId } = selectNodeByEvent(event, nodeId);
             pendingSelectionRef.current = nextSelected;
+            pendingActivationRef.current = {
+                nodeId,
+                modifiersHeld: Boolean(event.shiftKey || event.metaKey || event.ctrlKey || event.altKey),
+                historyTrigger: Boolean(historyTrigger),
+            };
             const node = soloId ? nodesRef.current.find((item) => item.id === soloId) : undefined;
             const canOpen = !outline && !historyTrigger && !event.shiftKey && !event.metaKey && !event.ctrlKey
                 && node && node.type !== CanvasNodeType.Group && !getNodeDefinition(node.type)?.hidePanel;
@@ -243,14 +250,16 @@ export function useCanvasDragAndSelection({
     const startNodeDrag = useCallback((_nodeId: string, clientX: number, clientY: number, nextSelected: Set<string>, copyPending = false) => {
         const currentNodes = nodesRef.current;
         const dragIds = new Set(nextSelected);
-        currentNodes.forEach((node) => {
-            if (!nextSelected.has(node.id)) return;
-            if (!copyPending && node.type === CanvasNodeType.Group) {
-                currentNodes.forEach((child) => {
-                    if (child.metadata?.groupId === node.id) dragIds.add(child.id);
-                });
-            }
-        });
+        let expanded = true;
+        while (expanded) {
+            expanded = false;
+            currentNodes.forEach((node) => {
+                if (node.metadata?.groupId && dragIds.has(node.metadata.groupId) && !dragIds.has(node.id)) {
+                    dragIds.add(node.id);
+                    expanded = true;
+                }
+            });
+        }
         const snapMoving = nodeSnapEnabled && nextSelected.size === 1
             ? currentNodes.find((node) => nextSelected.has(node.id) && node.type !== CanvasNodeType.Group)
             : undefined;
@@ -258,6 +267,7 @@ export function useCanvasDragAndSelection({
             gesture: createCanvasNodePointerGesture({ x: clientX, y: clientY }),
             copyPending,
             copySourceIds: null,
+            copyRestoreSelectionIds: copyPending ? new Set(nextSelected) : null,
             startWorld: screenToCanvas(clientX, clientY),
             initialSelectedNodes: currentNodes.filter((node) => dragIds.has(node.id)).map((node) => ({ id: node.id, x: node.position.x, y: node.position.y })),
             initialById: new Map(currentNodes.filter(node => dragIds.has(node.id)).map(node => [node.id, node.position])),
@@ -325,10 +335,33 @@ export function useCanvasDragAndSelection({
             nodesRef.current = restored;
             setNodes(restored);
             if (copySourceIds) {
-                const selection = new Set(restored.filter(node => copySourceIds.has(node.id)).map(node => node.id));
+                const restoreIds = dragRef.current.copyRestoreSelectionIds || copySourceIds;
+                const selection = new Set(restored.filter(node => restoreIds.has(node.id)).map(node => node.id));
                 selectedNodeIdsRef.current = selection;
                 setSelectedNodeIds(selection);
             }
+        }
+
+        const activation = pendingActivationRef.current;
+        if (
+            allowActivation
+            && !cancelled
+            && gestureResult.intent === "activate-node"
+            && activation
+            && !activation.modifiersHeld
+            && selectedNodeIdsRef.current.size > 1
+            && selectedNodeIdsRef.current.has(activation.nodeId)
+        ) {
+            const soloSelection = new Set([activation.nodeId]);
+            selectedNodeIdsRef.current = soloSelection;
+            setSelectedNodeIds(soloSelection);
+            setSelectedConnectionId(null);
+            setContextMenu(null);
+            setHoveredNodeId(null);
+            const node = nodesRef.current.find((item) => item.id === activation.nodeId);
+            if (!activation.historyTrigger) setOverviewNodeId(activation.nodeId);
+            const canOpen = !outline && !activation.historyTrigger && node && node.type !== CanvasNodeType.Group && !getNodeDefinition(node.type)?.hidePanel;
+            setDialogNodeId(canOpen ? node.id : null);
         }
 
         if (wasDrag) {
@@ -368,11 +401,13 @@ export function useCanvasDragAndSelection({
         dragRef.current.gesture = { phase: "idle" };
         dragRef.current.copyPending = false;
         dragRef.current.copySourceIds = null;
+        dragRef.current.copyRestoreSelectionIds = null;
         dragRef.current.snapLock = {};
         dragRef.current.snapTargets = [];
         dragRef.current.initialSelectedNodes = [];
         dragRef.current.initialById.clear();
-    }, [applyDragSnap, documentEditor, dragFrame, dragRef, edgePanPreviewNodes, nodeDragDelta, nodeDraggingRef, nodesRef, selectedNodeIdsRef, setDropTargetGroupId, setIsNodeDragging, setNodes, setSelectedNodeIds, setSnapGuides]);
+        pendingActivationRef.current = null;
+    }, [applyDragSnap, documentEditor, dragFrame, dragRef, edgePanPreviewNodes, nodeDragDelta, nodeDraggingRef, nodesRef, outline, selectedNodeIdsRef, setContextMenu, setDialogNodeId, setDropTargetGroupId, setHoveredNodeId, setIsNodeDragging, setNodes, setOverviewNodeId, setSelectedConnectionId, setSelectedNodeIds, setSnapGuides]);
 
     const panAtDragEdge = useCallback((clientX: number, clientY: number, elapsed: number, reason: "gesture" | "connection_pan") => {
         const container = containerRef.current;
@@ -408,12 +443,30 @@ export function useCanvasDragAndSelection({
                 dragRef.current.copyPending = false;
                 const sourceIds = new Set(dragRef.current.initialSelectedNodes.map((item) => item.id));
                 dragRef.current.copySourceIds = sourceIds;
-                const copies = nodesRef.current.filter((node) => sourceIds.has(node.id)).map((node) => ({ ...cloneCanvasNodeForClipboard(node), id: nanoid() }));
+                const sourceNodes = nodesRef.current.filter((node) => sourceIds.has(node.id));
+                const idMap = new Map(sourceNodes.map((node) => [node.id, nanoid()]));
+                const copies = sourceNodes.map((node) => {
+                    const nextId = idMap.get(node.id)!;
+                    const cloned = cloneCanvasNodeForUser(node, nextId, {
+                        preserveGroupId: Boolean(node.metadata?.groupId && idMap.has(node.metadata.groupId)),
+                        idMap,
+                    });
+                    const rawSwapSource = cloned.metadata?.imageSwapFaceSourceId;
+                    if (!rawSwapSource) return cloned;
+                    return {
+                        ...cloned,
+                        metadata: { ...cloned.metadata, imageSwapFaceSourceId: idMap.get(rawSwapSource) },
+                    };
+                });
                 dragRef.current.initialSelectedNodes = copies.map((node) => ({ id: node.id, x: node.position.x, y: node.position.y }));
                 dragRef.current.initialById = new Map(copies.map(node => [node.id, node.position]));
                 nodesRef.current = [...nodesRef.current, ...copies];
                 setNodes((prev) => [...prev, ...copies]);
-                setSelectedNodeIds(new Set(copies.map((node) => node.id)));
+                const restoreSourceIds = dragRef.current.copyRestoreSelectionIds || sourceIds;
+                const mappedSelection = new Set([...restoreSourceIds].map((id) => idMap.get(id)).filter((id): id is string => Boolean(id)));
+                const nextSelection = mappedSelection.size ? mappedSelection : new Set(copies.map((node) => node.id));
+                selectedNodeIdsRef.current = nextSelection;
+                setSelectedNodeIds(nextSelection);
                 setDialogNodeId(null);
             }
             dragFrame.move(clientX, clientY, (x, y, elapsed) => {
@@ -527,6 +580,22 @@ export function useCanvasDragAndSelection({
         setSelectionBox(null);
     }, [selectionBoxRef, setSelectionBox, updateCanvasSelection]);
 
+    const cancelCanvasSelection = useCallback(() => {
+        if (selectionMoveRafRef.current !== null) {
+            cancelAnimationFrame(selectionMoveRafRef.current);
+            selectionMoveRafRef.current = null;
+        }
+        pendingSelectionPointRef.current = null;
+        const current = selectionBoxRef.current;
+        selectionBoxRef.current = null;
+        setSelectionBox(null);
+        if (current) {
+            const restored = new Set(current.initialSelectedNodeIds);
+            selectedNodeIdsRef.current = restored;
+            setSelectedNodeIds(restored);
+        }
+    }, [selectedNodeIdsRef, selectionBoxRef, setSelectedNodeIds, setSelectionBox]);
+
     const handleGlobalPointerMove = useCallback(
         (event: PointerEvent) => {
             if (event.buttons === 0) {
@@ -585,6 +654,7 @@ export function useCanvasDragAndSelection({
 
     const handleGlobalMouseUp = useCallback(
         (event: MouseEvent) => {
+            if (event.button !== 0) return;
             finishNodeDrag(event.clientX, event.clientY);
             finishCanvasSelection();
             if (connectionPointerRef.current?.type === "mouse" && connectionPointerRef.current.id === undefined) finishConnectionDrag(event.clientX, event.clientY);
@@ -594,6 +664,7 @@ export function useCanvasDragAndSelection({
 
     useEffect(() => {
         const handlePointerUp = (event: PointerEvent) => {
+            if (event.pointerType === "mouse" && event.button !== 0) return;
             if (ownsConnectionPointer(event)) dragFrame.cancel();
             finishCanvasSelection();
             finishNodeDrag(event.clientX, event.clientY);
@@ -642,6 +713,7 @@ export function useCanvasDragAndSelection({
         updateConnectionDrag,
         updateCanvasSelection,
         finishCanvasSelection,
+        cancelCanvasSelection,
         finishConnectionDrag,
     };
 }

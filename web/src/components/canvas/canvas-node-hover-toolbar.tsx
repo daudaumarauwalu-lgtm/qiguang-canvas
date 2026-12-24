@@ -1,6 +1,6 @@
 import { canvasVideoTaskSaveFailed, selectedCanvasGenerationCardView } from "@/lib/canvas/canvas-generation-cards";
 import { APP_LAYERS } from "@/lib/app-layers";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { App, Dropdown, Modal, Tooltip } from "antd";
 import { Download, Ellipsis, FolderPlus, Info, Minus, Music2, Plus, RefreshCw, Trash2, Ungroup, Upload, Video } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -23,9 +23,45 @@ import { CanvasArrangementMenu } from "./canvas-arrangement-menu";
 import { CanvasGroupColorMenu } from "./canvas-group-color-menu";
 import type { CanvasGroupColor } from "@/types/canvas";
 
+const HOVER_TOOLBAR_EDGE = 12;
+const DEFAULT_HOVER_TOOLBAR_WIDTH = 420;
+const DEFAULT_HOVER_TOOLBAR_HEIGHT = 48;
+
+export function getCanvasNodeHoverToolbarPosition({
+    nodeCentre,
+    nodeTop,
+    scale,
+    toolbarWidth = DEFAULT_HOVER_TOOLBAR_WIDTH,
+    toolbarHeight = DEFAULT_HOVER_TOOLBAR_HEIGHT,
+    viewportSize,
+}: {
+    nodeCentre: number;
+    nodeTop: number;
+    scale: number;
+    toolbarWidth?: number;
+    toolbarHeight?: number;
+    viewportSize?: { width: number; height: number };
+}) {
+    const rawTop = nodeTop - 32 * scale - 8;
+    if (!viewportSize || viewportSize.width <= 0 || viewportSize.height <= 0) {
+        return { left: nodeCentre, top: rawTop };
+    }
+    const clampedWidth = Math.min(Math.max(0, toolbarWidth), Math.max(0, viewportSize.width - HOVER_TOOLBAR_EDGE * 2));
+    const minLeft = Math.min(viewportSize.width / 2, clampedWidth / 2 + HOVER_TOOLBAR_EDGE);
+    const maxLeft = Math.max(minLeft, viewportSize.width - clampedWidth / 2 - HOVER_TOOLBAR_EDGE);
+    const effectiveHeight = Math.max(0, toolbarHeight);
+    const minTop = Math.min(viewportSize.height - HOVER_TOOLBAR_EDGE, effectiveHeight + HOVER_TOOLBAR_EDGE);
+    const maxTop = Math.max(minTop, viewportSize.height - HOVER_TOOLBAR_EDGE);
+    return {
+        left: Math.max(minLeft, Math.min(nodeCentre, maxLeft)),
+        top: Math.max(minTop, Math.min(rawTop, maxTop)),
+    };
+}
+
 type CanvasNodeHoverToolbarProps = {
     node: CanvasNodeData | null;
     viewport: ViewportTransform;
+    viewportSize?: { width: number; height: number };
     onDecreaseFont: (node: CanvasNodeData) => void;
     onIncreaseFont: (node: CanvasNodeData) => void;
     onUpload: (node: CanvasNodeData) => void;
@@ -68,6 +104,7 @@ type ToolbarTool = {
 export function CanvasNodeHoverToolbar({
     node,
     viewport,
+    viewportSize,
     onDecreaseFont,
     onIncreaseFont,
     onUpload,
@@ -98,6 +135,8 @@ export function CanvasNodeHoverToolbar({
     const [quickImageToolIds, setQuickImageToolIds] = useState<ImageQuickToolId[]>(defaultImageQuickToolIds);
     const [showImageToolLabels, setShowImageToolLabels] = useState(true);
     const [touchMoreOpen, setTouchMoreOpen] = useState(false);
+    const toolbarRef = useRef<HTMLDivElement>(null);
+    const [measuredSize, setMeasuredSize] = useState({ width: DEFAULT_HOVER_TOOLBAR_WIDTH, height: DEFAULT_HOVER_TOOLBAR_HEIGHT });
     const { message } = App.useApp();
     const { t } = useTranslation();
     const copyText = useCopyText();
@@ -123,14 +162,36 @@ export function CanvasNodeHoverToolbar({
         setTouchMoreOpen(false);
     }, [node?.id]);
 
+    useLayoutEffect(() => {
+        const element = toolbarRef.current;
+        if (!element) return;
+        const measure = () => {
+            const width = element.offsetWidth;
+            const height = element.offsetHeight;
+            if (width <= 0 || height <= 0) return;
+            setMeasuredSize((current) => (current.width === width && current.height === height ? current : { width, height }));
+        };
+        measure();
+        if (typeof ResizeObserver === "undefined") return;
+        const observer = new ResizeObserver(measure);
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, [node?.id, touch, compactLayout, showImageToolLabels, quickImageToolIds, extraTools.length, canDownload]);
+
     if (!node || (compactLayout && keyboardOpen)) return null;
 
     const activeNode = node;
     const nodeCentre = viewport.x + (node.position.x + node.width / 2) * viewport.k;
     const nodeTop = viewport.y + node.position.y * viewport.k;
-    const toolbarGap = 8;
-    // Keep the same node-relative vertical anchor for mouse and touch layouts.
-    const top = nodeTop - 32 * viewport.k - toolbarGap;
+    // Keep the same node-relative vertical anchor for mouse and touch layouts, clamped inside the canvas viewport.
+    const { left, top } = getCanvasNodeHoverToolbarPosition({
+        nodeCentre,
+        nodeTop,
+        scale: viewport.k,
+        toolbarWidth: measuredSize.width,
+        toolbarHeight: measuredSize.height,
+        viewportSize,
+    });
     const isImage = node.type === CanvasNodeType.Image;
     const isVideo = node.type === CanvasNodeType.Video;
     const isAudio = node.type === CanvasNodeType.Audio;
@@ -210,10 +271,10 @@ export function CanvasNodeHoverToolbar({
     const touchMoreItems = [
         ...touchPartition.more.map((tool) => ({ key: tool.id, label: tool.label, icon: tool.icon, danger: tool.danger, disabled: tool.disabled })),
     ];
-    const left = nodeCentre;
     return (
         <>
             <div
+                ref={toolbarRef}
                 data-canvas-node-hover-toolbar
                 className={`hide-scrollbar absolute flex max-w-[calc(100%-24px)] -translate-x-1/2 -translate-y-full items-center overflow-x-auto overflow-y-hidden rounded-[18px] border text-[15px] shadow-[0_8px_28px_rgba(15,23,42,.12)] ${touch ? "h-[46px] " : compactLayout ? "h-14 border-black/10 bg-white text-[#242529]" : "h-12 border-black/10 bg-white text-[#242529]"}`}
                 style={{ left, top, zIndex: APP_LAYERS.selection, ...(touch ? { background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text } : {}) }}

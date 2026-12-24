@@ -35,6 +35,36 @@ type InfiniteCanvasProps = {
     children: React.ReactNode;
 };
 
+export function shouldStartCanvasPan({
+    button,
+    buttons,
+    tool,
+    isSpacePressed,
+    ctrlKey,
+    isBackgroundClick,
+    isEditableTarget,
+    isConnectionHandle,
+}: {
+    button: number;
+    buttons: number;
+    tool: "select" | "pan";
+    isSpacePressed: boolean;
+    ctrlKey: boolean;
+    isBackgroundClick: boolean;
+    isEditableTarget: boolean;
+    isConnectionHandle: boolean;
+}) {
+    const isMiddlePan = button === 1 && buttons === 4;
+    if (isMiddlePan) return true;
+    const isExplicitPan = (tool === "pan" && !ctrlKey && !isSpacePressed) || (tool === "select" && isSpacePressed);
+    if (isConnectionHandle && !isExplicitPan) return false;
+    if (button !== 0 || isEditableTarget) return false;
+    if (isExplicitPan) return true;
+    const temporaryTool = ctrlKey || isSpacePressed;
+    const activeTool = temporaryTool ? (tool === "select" ? "pan" : "select") : tool;
+    return activeTool === "pan" && isBackgroundClick;
+}
+
 export function InfiniteCanvas({
     containerRef,
     workspaceRef,
@@ -160,6 +190,7 @@ export function InfiniteCanvas({
 
     const beginPan = (event: React.PointerEvent<HTMLDivElement>, origin: { x: number; y: number }, startedOnBackground: boolean) => {
         event.preventDefault();
+        event.stopPropagation();
         // Native controls may retain capture despite forwarding later moves.
         // Window move/up listeners still finish the same pan if capture is denied.
         try {
@@ -191,21 +222,31 @@ export function InfiniteCanvas({
         const target = event.target instanceof Element ? event.target : null;
         if (target?.closest("[data-canvas-native-navigation]")) return;
         const isMiddlePan = event.button === 1 && event.buttons === 4;
+        const isConnectionHandle = Boolean(target?.closest("[data-canvas-connection-handle]"));
+        const isExplicitPan = (tool === "pan" && !event.ctrlKey && !isSpacePressed) || (tool === "select" && isSpacePressed);
         // Handles own connection gestures; cancelling pointerdown here would
         // suppress their desktop mousedown before a connection can begin.
-        if (!isMiddlePan && target?.closest("[data-canvas-connection-handle]")) return;
+        if (!isMiddlePan && !isExplicitPan && isConnectionHandle) return;
         // Middle-button panning is intentionally available over every canvas
         // child, including native media controls. Only the external navigation
         // edge remains outside the canvas interaction area.
         if (!isMiddlePan && (target?.closest("[data-canvas-no-zoom]") || isCanvasSettingsPopoverTarget(target))) return;
         if (!isMiddlePan && target?.closest("[data-connection-create-menu]")) return;
         const isBackgroundClick = !target?.closest("[data-node-id],[data-connection-id]");
+        const isEditableTarget = ignoresCanvasShortcutTarget(event.target);
         // Selection/pan prevent pointerdown's default focus change. Explicitly
         // return keyboard ownership from the side panel to the blank canvas.
-        if (event.button === 0 && isBackgroundClick && !ignoresCanvasShortcutTarget(event.target)) event.currentTarget.focus({ preventScroll: true });
-        const temporaryTool = event.ctrlKey || isSpacePressed;
-        const activeTool = temporaryTool ? (tool === "select" ? "pan" : "select") : tool;
-        const shouldPan = isMiddlePan || (event.button === 0 && activeTool === "pan" && isBackgroundClick);
+        if (event.button === 0 && isBackgroundClick && !isEditableTarget) event.currentTarget.focus({ preventScroll: true });
+        const shouldPan = shouldStartCanvasPan({
+            button: event.button,
+            buttons: event.buttons,
+            tool,
+            isSpacePressed,
+            ctrlKey: event.ctrlKey,
+            isBackgroundClick,
+            isEditableTarget,
+            isConnectionHandle,
+        });
 
         if (shouldPan) {
             beginPan(event, { x: event.clientX, y: event.clientY }, isBackgroundClick);
@@ -309,6 +350,12 @@ export function InfiniteCanvas({
             className="relative h-full w-full select-none overflow-clip outline-none"
             style={{ background: theme.canvas.background, cursor }}
             onPointerDownCapture={handlePointerDown}
+            onMouseDownCapture={(event) => {
+                if (panState.current.isPanning) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                }
+            }}
             onPointerMoveCapture={handleNativeMediaPointerMove}
             onPointerLeave={() => {
                 nativeMediaPanOrigin.current = null;

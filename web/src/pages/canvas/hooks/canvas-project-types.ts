@@ -40,6 +40,7 @@ export type CanvasNodeDragState = {
     gesture: CanvasNodePointerGesture;
     copyPending: boolean;
     copySourceIds: Set<string> | null;
+    copyRestoreSelectionIds: Set<string> | null;
     startWorld: Position;
     initialSelectedNodes: { id: string; x: number; y: number }[];
     initialById: Map<string, Position>;

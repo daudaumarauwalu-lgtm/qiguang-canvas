@@ -187,6 +187,7 @@ function InfiniteCanvasPage({ viewportSession }: { viewportSession: CanvasViewpo
         gesture: { phase: "idle" },
         copyPending: false,
         copySourceIds: null,
+        copyRestoreSelectionIds: null,
         startWorld: { x: 0, y: 0 },
         initialSelectedNodes: [],
         initialById: new Map(),
@@ -1070,6 +1071,7 @@ function InfiniteCanvasPage({ viewportSession }: { viewportSession: CanvasViewpo
         updateConnectionDrag,
         updateCanvasSelection,
         finishCanvasSelection,
+        cancelCanvasSelection,
         finishConnectionDrag,
     } = useCanvasDragAndSelection({
         nodesRef,
@@ -1142,6 +1144,7 @@ function InfiniteCanvasPage({ viewportSession }: { viewportSession: CanvasViewpo
         deleteNodes,
         deleteConnection,
         cancelPendingConnectionCreate,
+        cancelCanvasSelection,
         finishNodeDrag,
         setSelectedNodeIds,
         setSelectedConnectionId,
@@ -1623,6 +1626,10 @@ function InfiniteCanvasPage({ viewportSession }: { viewportSession: CanvasViewpo
     }, [documentEditor, getCanvasCenter, importCanvasFiles, nodeArrangementGap]);
 
     const preventCanvasContextMenu = useCallback((event: ReactMouseEvent) => {
+        if (connectingParamsRef.current || batchConnectingRef.current || dragRef.current.gesture.phase !== "idle") {
+            event.preventDefault();
+            return;
+        }
         if ((event.target as HTMLElement).closest("[data-node-id]")) return;
         event.preventDefault();
         const currentSelection = Array.from(selectedNodeIdsRef.current);
@@ -1873,7 +1880,7 @@ function InfiniteCanvasPage({ viewportSession }: { viewportSession: CanvasViewpo
             updateCanvasSelection(point.x, point.y);
             finishCanvasSelection();
         },
-        cancelSelection: finishCanvasSelection,
+        cancelSelection: cancelCanvasSelection,
         startNodeDrag: (nodeId, start, point) => {
             startNodeDrag(nodeId, start.x, start.y, new Set(selectedNodeIdsRef.current));
             updateNodeDrag(point.x, point.y);
@@ -1887,7 +1894,7 @@ function InfiniteCanvasPage({ viewportSession }: { viewportSession: CanvasViewpo
         cancelConnection: cancelPendingConnectionCreate,
         openNodeMenu: openNodeMenuAt,
         openConnectionMenu: openConnectionMenuAt,
-    }), [cancelPendingConnectionCreate, deselectCanvas, dialogNodeId, finishCanvasSelection, finishConnectionDrag, finishNodeDrag, nodeById, nodesRef, openConnectionMenuAt, openNodeMenuAt, referencePickerNodeId, selectConnection, selectNodeByEvent, startCanvasSelection, startConnectionDrag, startNodeDrag, updateCanvasSelection, updateConnectionDrag, updateNodeDrag, visibleConnections]);
+    }), [cancelCanvasSelection, cancelPendingConnectionCreate, deselectCanvas, dialogNodeId, finishCanvasSelection, finishConnectionDrag, finishNodeDrag, nodeById, nodesRef, openConnectionMenuAt, openNodeMenuAt, referencePickerNodeId, selectConnection, selectNodeByEvent, startCanvasSelection, startConnectionDrag, startNodeDrag, updateCanvasSelection, updateConnectionDrag, updateNodeDrag, visibleConnections]);
 
     const renderNodePanel = useCallback(
         (panelNode: CanvasNodeData) =>
@@ -2066,7 +2073,7 @@ function InfiniteCanvasPage({ viewportSession }: { viewportSession: CanvasViewpo
                     {fileImports.feedback.flatMap((batch) => batch.placeholders.map((item) => <div key={`${batch.id}:${item.index}`} data-canvas-import-placeholder role="status" className="absolute z-[70] flex items-center justify-center rounded-xl text-xs pointer-events-none" style={{ left: item.x, top: item.y, width: item.width, height: item.height, background: theme.canvas.background, color: theme.node.text }}>
                         <span>{batch.failures.some((failure) => failure.index === item.index) ? "导入失败" : "0%"}</span>
                     </div>))}
-                    <svg className="absolute left-0 top-0 h-px w-px overflow-visible" style={{ pointerEvents: "none", zIndex: 0 }}>
+                    <svg width={100} height={100} className="absolute left-0 top-0 overflow-visible" style={{ pointerEvents: "none", zIndex: 0 }}>
                         {visibleConnections.map((connection) => {
                             const from = nodeById.get(connection.fromNodeId);
                             const to = nodeById.get(connection.toNodeId);
@@ -2086,7 +2093,7 @@ function InfiniteCanvasPage({ viewportSession }: { viewportSession: CanvasViewpo
                         })}
                     </svg>
                     {!outline && (connectingParams || batchConnecting) ? (
-                        <svg className="pointer-events-none absolute left-0 top-0 h-px w-px overflow-visible" style={{ zIndex: 55 }}>
+                        <svg width={100} height={100} className="pointer-events-none absolute left-0 top-0 overflow-visible" style={{ zIndex: 55 }}>
                             {connectingParams ? <ActiveConnectionPath node={nodeById.get(connectingParams.nodeId)} handle={connectingParams} mouseWorld={mouseWorld} target={connectionTargetNodeId ? nodeById.get(connectionTargetNodeId) : undefined} /> : null}
                             {batchConnecting ? <ActiveBatchConnectionPath anchor={batchConnecting.anchor} mouseWorld={mouseWorld} target={connectionTargetNodeId ? nodeById.get(connectionTargetNodeId) : undefined} /> : null}
                         </svg>
@@ -2159,7 +2166,7 @@ function InfiniteCanvasPage({ viewportSession }: { viewportSession: CanvasViewpo
                     </CanvasViewportScaleContext.Provider>
                     </CanvasViewportContext.Provider>
 
-                    {snapGuides.length > 0 && <svg aria-hidden="true" className="pointer-events-none absolute left-0 top-0 h-px w-px overflow-visible" style={{ zIndex: 60 }}>
+                    {snapGuides.length > 0 && <svg width={100} height={100} aria-hidden="true" className="pointer-events-none absolute left-0 top-0 overflow-visible" style={{ zIndex: 60 }}>
                         {snapGuides.map((guide, index) => <line
                             key={`${guide.targetId}-${guide.kind}-${index}`}
                             data-canvas-snap-guide={guide.kind}
@@ -2210,6 +2217,7 @@ function InfiniteCanvasPage({ viewportSession }: { viewportSession: CanvasViewpo
                 <CanvasNodeHoverToolbar
                     node={outline || focusTransition.origin || editingTitleNodeId || isNodeResizing || nodeImageSettingsOpen || expandedBatchNodeIds.has(toolbarNode?.id || "") || !visibleNodes.some((node) => node.id === toolbarNode?.id) ? null : toolbarNode}
                     viewport={viewport}
+                    viewportSize={size}
                     extraTools={toolbarNode ? buildNodeToolbarItems(toolbarNode) : undefined}
                     onDecreaseFont={(node) => handleFontSizeChange(node.id, Math.max(10, (node.metadata?.fontSize || 14) - 2))}
                     onIncreaseFont={(node) => handleFontSizeChange(node.id, Math.min(32, (node.metadata?.fontSize || 14) + 2))}
