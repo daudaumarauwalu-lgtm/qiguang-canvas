@@ -60,7 +60,6 @@ module.exports = {
         gatekeeperAssess: false,
         target: [
             { target: "dmg", arch: ["arm64", "x64"] },
-            { target: "zip", arch: ["arm64", "x64"] },
         ],
         artifactName: "qiguang-huajing-${version}-mac-${arch}.${ext}",
     },

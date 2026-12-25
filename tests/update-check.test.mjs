@@ -310,6 +310,17 @@ test("混合 Win/Mac 发布产物时按系统与芯片架构精准匹配安装�
         assert.equal(intel.installerName, "qiguang-huajing-1.0.10-mac-x64.dmg");
         assert.equal(intel.portableName, "qiguang-huajing-1.0.10-mac-x64.zip");
     }
+
+    // DMG-only macOS release must never leak Windows .zip to Mac users
+    const dmgOnlyAssets = assets.filter((a) => !/-mac-.*\.zip$/i.test(a.name));
+    const dmgOnlyFetch = async () => new Response(JSON.stringify({ tag_name: "v1.0.11", assets: dmgOnlyAssets }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+    });
+    const macDmgOnly = await checkGithubReleaseUpdate({ currentVersion: "v1.0.10", updateConfig: { githubRepo: "demo/repo" }, fetchImpl: dmgOnlyFetch, platform: "darwin", arch: "arm64" });
+    assert.equal(macDmgOnly.installerName, "qiguang-huajing-1.0.10-mac-arm64.dmg");
+    assert.equal(macDmgOnly.portableName, "");
+    assert.equal(macDmgOnly.portableUrl, "");
 });
 
 test("macOS POSIX 开发路径 node_modules/electron 不会被误判为便携安装", () => {

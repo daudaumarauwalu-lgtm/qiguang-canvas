@@ -71,25 +71,69 @@ jobs:
       - name: 构建前端资源
         run: npm run build:web
 
-      - name: 打包 macOS Apple Silicon (arm64)
+      - name: 打包 macOS Apple Silicon (arm64) DMG
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
           chmod +x node_modules/@ffmpeg-installer/darwin-arm64/ffmpeg
-          npx electron-builder --config electron/builder-config.cjs --mac dmg zip --arm64 --publish never
+          npx electron-builder --config electron/builder-config.cjs --mac dmg --arm64 --publish never
 
-      - name: 打包 macOS Intel (x64)
+      - name: 实机校验 macOS arm64 签名、FFmpeg、启动冒烟测试与 DMG 挂载
+        run: |
+          APP="release/mac-arm64/栖光画境.app"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          FF="$APP/Contents/Resources/app.asar.unpacked/node_modules/@ffmpeg-installer/darwin-arm64/ffmpeg"
+          test -x "$FF"
+          "$FF" -version | head -n 1
+          file "$FF"
+          QIGUANG_DATA_DIR=/tmp/qg-mac-smoke QIGUANG_SMOKE_OUT=/tmp/qg-mac-smoke.json \
+            "$APP/Contents/MacOS/栖光画境" --smoke-test
+          cat /tmp/qg-mac-smoke.json
+          node -e '
+            const fs = require("node:fs");
+            const r = JSON.parse(fs.readFileSync("/tmp/qg-mac-smoke.json", "utf8"));
+            if (!r.hasDesktopApi || !(r.bodyLength > 0) || !r.configFileExists || !r.hasNoLoginBlock || !r.proxyBaseUrl || !r.agentMcpRunning) {
+              console.error("SMOKE_ASSERT_FAILED", r);
+              process.exit(1);
+            }
+            console.log("MAC_ARM64_SMOKE_ASSERT_OK");
+          '
+          DMG=$(ls release/*-mac-arm64.dmg | head -n 1)
+          hdiutil attach "$DMG" -nobrowse -readonly -mountpoint /tmp/qg-dmg-arm64
+          test -d "/tmp/qg-dmg-arm64/栖光画境.app"
+          hdiutil detach /tmp/qg-dmg-arm64
+
+      - name: 准备 Intel x64 依赖（移除无用的 arm64 FFmpeg）
+        run: |
+          npm install --no-save --force @ffmpeg-installer/darwin-x64@4.1.0
+          rm -rf node_modules/@ffmpeg-installer/darwin-arm64
+          ls -la node_modules/@ffmpeg-installer
+          test -d node_modules/@ffmpeg-installer/darwin-x64
+          test ! -e node_modules/@ffmpeg-installer/darwin-arm64
+          chmod +x node_modules/@ffmpeg-installer/darwin-x64/ffmpeg
+
+      - name: 打包 macOS Intel (x64) DMG
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
-          rm -rf node_modules/@ffmpeg-installer/darwin-arm64
-          npm install --no-save --force @ffmpeg-installer/darwin-x64@4.1.0
-          chmod +x node_modules/@ffmpeg-installer/darwin-x64/ffmpeg
-          npx electron-builder --config electron/builder-config.cjs --mac dmg zip --x64 --publish never
+          npx electron-builder --config electron/builder-config.cjs --mac dmg --x64 --publish never
 
-      - name: 校验 macOS 构建产物
+      - name: 校验 macOS x64 签名、FFmpeg 架构与 DMG 挂载
         run: |
-          ls -lh release/*-mac-*.dmg release/*-mac-*.zip
+          APP="release/mac/栖光画境.app"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          FF="$APP/Contents/Resources/app.asar.unpacked/node_modules/@ffmpeg-installer/darwin-x64/ffmpeg"
+          test -x "$FF"
+          test ! -e "$APP/Contents/Resources/app.asar.unpacked/node_modules/@ffmpeg-installer/darwin-arm64"
+          file "$FF" | grep -E "x86_64|Intel"
+          DMG=$(ls release/*-mac-x64.dmg | head -n 1)
+          hdiutil attach "$DMG" -nobrowse -readonly -mountpoint /tmp/qg-dmg-x64
+          test -d "/tmp/qg-dmg-x64/栖光画境.app"
+          hdiutil detach /tmp/qg-dmg-x64
+
+      - name: 查看 macOS DMG 体积
+        run: |
+          ls -lh release/*-mac-*.dmg
 
       - name: 上传 macOS 构建产物
         uses: actions/upload-artifact@v4
@@ -98,7 +142,6 @@ jobs:
           if-no-files-found: error
           path: |
             release/*-mac-*.dmg
-            release/*-mac-*.zip
 
   publish-release:
     needs: [build-windows, build-macos]
@@ -114,26 +157,38 @@ jobs:
           path: dist-release
           merge-multiple: true
 
-      - name: 查看待发布文件
-        run: ls -lh dist-release
+      - name: 规范为英文安全文件名并生成发布说明
+        id: prep
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          mkdir -p release-upload
+          cp "$(ls dist-release/*-win-x64.exe | head -n 1)" "release-upload/qiguang-huajing-${VER}-win-x64.exe"
+          cp "$(ls dist-release/*-win-x64.zip | head -n 1)" "release-upload/qiguang-huajing-${VER}-win-x64.zip"
+          cp "$(ls dist-release/*-mac-arm64.dmg | head -n 1)" "release-upload/qiguang-huajing-${VER}-mac-arm64.dmg"
+          cp "$(ls dist-release/*-mac-x64.dmg | head -n 1)" "release-upload/qiguang-huajing-${VER}-mac-x64.dmg"
+          cp "docs/新手一图看懂指南.png" "release-upload/qiguang-huajing-quickstart-guide.png"
+          ls -lh release-upload
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
 
       - name: 发布到 GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           body: |
-            ### 下载说明
-            - **Windows 一键秒装版（推荐）**：下载 `栖光画境-*-win-x64.exe`，双击几秒自动安装；首次如遇蓝屏保护提示，点「更多信息 → 仍要运行」。
-            - **Windows 免安装绿色版**：下载 `栖光画境-*-win-x64.zip`，解压后双击运行。
-            - **Mac 苹果芯片（M1 / M2 / M3 / M4）**：下载 `qiguang-huajing-*-mac-arm64.dmg`（或 `.zip`），拖入「应用程序」打开。
-            - **Mac 老款 Intel 芯片**：下载 `qiguang-huajing-*-mac-x64.dmg`（或 `.zip`），拖入「应用程序」打开。
+            ### 请按电脑系统只下载「一个」对应文件（不要把 Win 和 Mac 一起下）
 
-            > **Mac 首次打开小提示**：因未购买苹果商业签名，首次打开如提示「无法验证开发者 / 已损坏」，请**右键点击应用图标 → 打开**，或到「系统设置 → 隐私与安全性」点「仍要打开」；若仍提示已损坏，可在终端执行：
-            > `xattr -cr /Applications/栖光画境.app`
+            | 你的电脑 | 点这里直接下载 | 说明 |
+            | --- | --- | --- |
+            | **Mac 苹果芯片（M1 / M2 / M3 / M4）** | [qiguang-huajing-${{ steps.prep.outputs.version }}-mac-arm64.dmg](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/qiguang-huajing-${{ steps.prep.outputs.version }}-mac-arm64.dmg) | 2020 年底至今的新款 Mac 选这个 |
+            | **Mac 老款 Intel 芯片** | [qiguang-huajing-${{ steps.prep.outputs.version }}-mac-x64.dmg](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/qiguang-huajing-${{ steps.prep.outputs.version }}-mac-x64.dmg) | 左上角苹果图标「关于本机」里写 Intel 的选这个 |
+            | **Windows 一键秒装版（推荐）** | [qiguang-huajing-${{ steps.prep.outputs.version }}-win-x64.exe](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/qiguang-huajing-${{ steps.prep.outputs.version }}-win-x64.exe) | 双击几秒自动安装；蓝屏保护点「更多信息 → 仍要运行」 |
+            | **Windows 免安装绿色版** | [qiguang-huajing-${{ steps.prep.outputs.version }}-win-x64.zip](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/qiguang-huajing-${{ steps.prep.outputs.version }}-win-x64.zip) | 解压后直接打开 |
+
+            > **Mac 首次打开小提示**：因未购买苹果商业签名，打开 `.dmg` 把「栖光画境」拖进「应用程序」后，首次打开如提示「无法验证开发者 / 已损坏」：
+            > 1. macOS 13–14：右键图标 → 点「打开」→ 再点「打开」；
+            > 2. macOS 15（Sequoia）及以上：先双击一次弹窗后，到「系统设置 → 隐私与安全性」滑到底点「仍要打开」；
+            > 3. 若仍提示「已损坏」，在终端粘贴回车即可：`xattr -cr /Applications/栖光画境.app`
           files: |
-            dist-release/*.exe
-            dist-release/*.dmg
-            dist-release/*.zip
-            docs/新手一图看懂指南.png
+            release-upload/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

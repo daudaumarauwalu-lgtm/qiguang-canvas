@@ -1,7 +1,7 @@
 {
   "name": "qiguang-huajing-desktop",
   "productName": "栖光画境",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "description": "栖光画境 - 纯本地运行的开源无限画布桌面软件",
   "private": true,
   "license": "MIT",
@@ -15,8 +15,8 @@
     "start": "electron .",
     "pack:dir": "npm run build && electron-builder --config electron/builder-config.cjs --dir --x64",
     "dist:win": "npm run build && electron-builder --config electron/builder-config.cjs --win nsis zip --x64 --publish never",
-    "dist:mac:arm64": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --config electron/builder-config.cjs --mac dmg zip --arm64 --publish never",
-    "dist:mac:x64": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --config electron/builder-config.cjs --mac dmg zip --x64 --publish never",
+    "dist:mac:arm64": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --config electron/builder-config.cjs --mac dmg --arm64 --publish never",
+    "dist:mac:x64": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --config electron/builder-config.cjs --mac dmg --x64 --publish never",
     "test:desktop": "node --test tests/*.test.mjs"
   },
   "devDependencies": {
