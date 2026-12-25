@@ -37,7 +37,7 @@
 </p>
 
 - 🎬 **直接下载高清视频教程（29.6 MB，1080p）**：[栖光画境-新手详细视频教程.mp4](https://github.com/daudaumarauwalu-lgtm/qiguang-canvas/releases/download/v1.0.2/qiguang-canvas-tutorial-v1.0.2.mp4)
-- 📦 **下载最新 Windows 一键秒装版 / 免安装绿色版**：[前往 Releases 下载最新版（v1.0.9+）](https://github.com/daudaumarauwalu-lgtm/qiguang-canvas/releases/latest)
+- 📦 **下载最新 Windows / macOS 桌面版**：[前往 Releases 下载最新版（v1.0.10+）](https://github.com/daudaumarauwalu-lgtm/qiguang-canvas/releases/latest)
 
 ---
 
@@ -55,7 +55,8 @@
 
 1. **下载安装**：前往本仓库右侧 **Releases** 页面（或群文件/备用网盘），下载以下任一版本：
    - **一键秒装版（推荐）**（`栖光画境-xxx-win-x64.exe`）：双击后无需点任何「下一步」，几秒钟自动装好并直接打开软件，桌面会自动生成快捷方式（首次打开如遇 Windows 蓝色保护提示，点「更多信息 → 仍要运行」即可；画布数据可在软件「设置 → 本地存储」里随时改到 D 盘）。
-   - **免安装绿色版**（`栖光画境-xxx-win-x64.zip`）：解压到任意文件夹，双击里面的 `栖光画境.exe` 即可打开。
+   - **Windows 免安装绿色版**（`栖光画境-xxx-win-x64.zip`）：解压到任意文件夹，双击里面的 `栖光画境.exe` 即可打开。
+   - **Mac 苹果芯片（M1–M4）**（`qiguang-huajing-xxx-mac-arm64.dmg` / `.zip`）与 **Mac Intel 芯片**（`qiguang-huajing-xxx-mac-x64.dmg` / `.zip`）：拖入「应用程序」打开；首次打开如提示无法验证开发者，请右键图标点「打开」，若提示已损坏可在终端执行 `xattr -cr /Applications/栖光画境.app`。
 2. **配置模型与 API Key**：
    - 打开软件后，点击右上角 **「配置模型 / 设置」** 按钮进入 **「模型与渠道」** 页面。
    - 如果群里发了新的 `.json` 配置单文件，点击 **「导入配置单」** 选中该文件即可导入渠道与模型。

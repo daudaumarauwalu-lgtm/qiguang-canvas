@@ -52,6 +52,22 @@ module.exports = {
         ],
         artifactName: "${productName}-${version}-win-${arch}.${ext}",
     },
+    mac: {
+        category: "public.app-category.graphics-design",
+        icon: "electron/assets/icon.png",
+        identity: null,
+        hardenedRuntime: false,
+        gatekeeperAssess: false,
+        target: [
+            { target: "dmg", arch: ["arm64", "x64"] },
+            { target: "zip", arch: ["arm64", "x64"] },
+        ],
+        artifactName: "qiguang-huajing-${version}-mac-${arch}.${ext}",
+    },
+    dmg: {
+        title: "栖光画境 ${version}",
+        sign: false,
+    },
     nsis: {
         oneClick: true,
         perMachine: false,
@@ -65,6 +81,14 @@ module.exports = {
         installerHeaderIcon: "electron/assets/icon.ico",
     },
     async afterPack(context) {
+        if (context.electronPlatformName === "darwin" && process.platform === "darwin") {
+            const { execFileSync } = require("node:child_process");
+            const appBundle = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
+            if (fs.existsSync(appBundle)) {
+                execFileSync("codesign", ["--force", "--deep", "--sign", "-", appBundle], { stdio: "inherit" });
+            }
+            return;
+        }
         if (context.electronPlatformName !== "win32") return;
 
         const exeName = `${context.packager.appInfo.productFilename}.exe`;

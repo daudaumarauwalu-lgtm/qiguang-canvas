@@ -13,6 +13,7 @@ const {
     guessMimeTypeFromExt,
     installAgentSkillFiles,
     isUnsafeExportDirectory,
+    parseMacFilenamesPlist,
     parseWindowsDropFilesBuffer,
     parseWindowsFileNameWBuffer,
     readJsonSafe,
@@ -26,6 +27,7 @@ const {
 
 const AGENT_BLOCKED_EXPORT_EXTS = new Set([
     ".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".mjs", ".cjs", ".scr", ".dll", ".msi", ".com", ".lnk", ".pif", ".hta",
+    ".sh", ".command", ".app", ".dmg", ".pkg",
 ]);
 
 function registerIpcHandlers(ctx) {
@@ -191,7 +193,8 @@ function registerIpcHandlers(ctx) {
         try {
             const dropFiles = parseWindowsDropFilesBuffer(clipboard.readBuffer("CF_HDROP"));
             const dropName = parseWindowsFileNameWBuffer(clipboard.readBuffer("FileNameW"));
-            if ((dropFiles && dropFiles.length) || dropName) {
+            const macDropFiles = parseMacFilenamesPlist(clipboard.read("NSFilenamesPboardType"));
+            if ((dropFiles && dropFiles.length) || dropName || macDropFiles.length > 0) {
                 return { matched: false };
             }
         } catch {
@@ -274,6 +277,8 @@ function registerIpcHandlers(ctx) {
             currentVersion: appVersion,
             updateConfig,
             channelsConfig: mergedChannels,
+            platform: process.platform,
+            arch: process.arch,
             ...(typeof chromiumFetch === "function" ? { fetchImpl: chromiumFetch } : {}),
         });
     });

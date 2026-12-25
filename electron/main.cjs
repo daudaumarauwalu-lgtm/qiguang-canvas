@@ -162,6 +162,8 @@ function getRuntimeSnapshot() {
         isDesktop: true,
         appName: "栖光画境",
         appVersion,
+        platform: process.platform,
+        arch: process.arch,
         proxyBaseUrl: proxyInfo?.proxyBaseUrl || "",
         dataDir,
         configDir,
@@ -273,8 +275,54 @@ function resolveAppWindowIcon() {
     return image.isEmpty() ? undefined : image;
 }
 
+function buildMacApplicationMenu() {
+    return Menu.buildFromTemplate([
+        {
+            label: "栖光画境",
+            submenu: [
+                { role: "about", label: "关于栖光画境" },
+                { type: "separator" },
+                { role: "hide", label: "隐藏栖光画境" },
+                { role: "hideOthers", label: "隐藏其他" },
+                { role: "unhide", label: "全部显示" },
+                { type: "separator" },
+                { role: "quit", label: "退出栖光画境" },
+            ],
+        },
+        {
+            label: "编辑",
+            submenu: [
+                { role: "undo", label: "撤销" },
+                { role: "redo", label: "重做" },
+                { type: "separator" },
+                { role: "cut", label: "剪切" },
+                { role: "copy", label: "复制" },
+                { role: "paste", label: "粘贴" },
+                { role: "selectAll", label: "全选" },
+            ],
+        },
+        {
+            label: "视图",
+            submenu: [
+                { role: "reload", label: "重新加载" },
+                { role: "forceReload", label: "强制重新加载" },
+                { type: "separator" },
+                { role: "togglefullscreen", label: "切换全屏" },
+            ],
+        },
+        {
+            label: "窗口",
+            submenu: [
+                { role: "minimize", label: "最小化" },
+                { role: "zoom", label: "缩放" },
+                { role: "close", label: "关闭窗口" },
+            ],
+        },
+    ]);
+}
+
 function createMainWindow() {
-    Menu.setApplicationMenu(null);
+    Menu.setApplicationMenu(process.platform === "darwin" ? buildMacApplicationMenu() : null);
     const win = new BrowserWindow({
         width: 1440,
         height: 920,
@@ -548,14 +596,38 @@ app.whenReady().then(async () => {
     }
 });
 
+let cleanupPromise = null;
+
+function cleanupBackgroundServices() {
+    if (cleanupPromise) return cleanupPromise;
+    cleanupPromise = (async () => {
+        if (agentMcpManager) {
+            const mgr = agentMcpManager;
+            agentMcpManager = null;
+            await mgr.stop().catch(() => {});
+        }
+        if (proxyInfo) {
+            const proxy = proxyInfo;
+            proxyInfo = null;
+            await proxy.close().catch(() => {});
+        }
+    })();
+    return cleanupPromise;
+}
+
+app.on("activate", () => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+        mainWindow = createMainWindow();
+    }
+});
+
+app.on("before-quit", () => {
+    void cleanupBackgroundServices();
+});
+
 app.on("window-all-closed", async () => {
-    if (agentMcpManager) {
-        await agentMcpManager.stop().catch(() => {});
-        agentMcpManager = null;
+    if (process.platform !== "darwin") {
+        await cleanupBackgroundServices();
+        app.quit();
     }
-    if (proxyInfo) {
-        await proxyInfo.close().catch(() => {});
-        proxyInfo = null;
-    }
-    if (process.platform !== "darwin") app.quit();
 });

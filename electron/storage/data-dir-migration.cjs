@@ -25,7 +25,7 @@ function isPortableInstall(execPath, envPortable) {
     const rawExec = String(execPath || "").trim();
     if (!rawExec) return false;
     const normalized = rawExec.toLowerCase();
-    if (normalized.includes("node_modules\\electron")) return false;
+    if (normalized.includes("node_modules\\electron") || normalized.includes("node_modules/electron")) return false;
     const execDir = path.dirname(path.resolve(rawExec));
     return (
         fs.existsSync(path.join(execDir, "portable.flag"))

@@ -1,0 +1,139 @@
+name: 构建并发布 Windows 与 macOS 桌面版
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: 拉取源码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: 安装依赖
+        run: |
+          npm install
+          npm --prefix plugins/canvas/registry install
+          npm --prefix web install
+
+      - name: 构建画布内置插件
+        run: npm run build:plugins
+
+      - name: 运行自动化校验测试
+        run: npm run test:desktop
+
+      - name: 构建前端与打包 Windows 软件
+        run: npm run dist:win
+
+      - name: 上传 Windows 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: qiguang-huajing-windows
+          if-no-files-found: error
+          path: |
+            release/*.exe
+            release/*.zip
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: 拉取源码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: 安装依赖
+        run: |
+          npm install
+          npm --prefix plugins/canvas/registry install
+          npm --prefix web install
+
+      - name: 构建画布内置插件
+        run: npm run build:plugins
+
+      - name: 运行自动化校验测试
+        run: npm run test:desktop
+
+      - name: 构建前端资源
+        run: npm run build:web
+
+      - name: 打包 macOS Apple Silicon (arm64)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          chmod +x node_modules/@ffmpeg-installer/darwin-arm64/ffmpeg
+          npx electron-builder --config electron/builder-config.cjs --mac dmg zip --arm64 --publish never
+
+      - name: 打包 macOS Intel (x64)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          rm -rf node_modules/@ffmpeg-installer/darwin-arm64
+          npm install --no-save --force @ffmpeg-installer/darwin-x64@4.1.0
+          chmod +x node_modules/@ffmpeg-installer/darwin-x64/ffmpeg
+          npx electron-builder --config electron/builder-config.cjs --mac dmg zip --x64 --publish never
+
+      - name: 校验 macOS 构建产物
+        run: |
+          ls -lh release/*-mac-*.dmg release/*-mac-*.zip
+
+      - name: 上传 macOS 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: qiguang-huajing-macos
+          if-no-files-found: error
+          path: |
+            release/*-mac-*.dmg
+            release/*-mac-*.zip
+
+  publish-release:
+    needs: [build-windows, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: 拉取源码
+        uses: actions/checkout@v4
+
+      - name: 下载 Windows 与 macOS 构建产物
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+          merge-multiple: true
+
+      - name: 查看待发布文件
+        run: ls -lh dist-release
+
+      - name: 发布到 GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          body: |
+            ### 下载说明
+            - **Windows 一键秒装版（推荐）**：下载 `栖光画境-*-win-x64.exe`，双击几秒自动安装；首次如遇蓝屏保护提示，点「更多信息 → 仍要运行」。
+            - **Windows 免安装绿色版**：下载 `栖光画境-*-win-x64.zip`，解压后双击运行。
+            - **Mac 苹果芯片（M1 / M2 / M3 / M4）**：下载 `qiguang-huajing-*-mac-arm64.dmg`（或 `.zip`），拖入「应用程序」打开。
+            - **Mac 老款 Intel 芯片**：下载 `qiguang-huajing-*-mac-x64.dmg`（或 `.zip`），拖入「应用程序」打开。
+
+            > **Mac 首次打开小提示**：因未购买苹果商业签名，首次打开如提示「无法验证开发者 / 已损坏」，请**右键点击应用图标 → 打开**，或到「系统设置 → 隐私与安全性」点「仍要打开」；若仍提示已损坏，可在终端执行：
+            > `xattr -cr /Applications/栖光画境.app`
+          files: |
+            dist-release/*.exe
+            dist-release/*.dmg
+            dist-release/*.zip
+            docs/新手一图看懂指南.png
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

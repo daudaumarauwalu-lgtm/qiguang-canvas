@@ -15,17 +15,76 @@ function isNewerVersion(latest, current) {
     return false;
 }
 
-function findReleaseAssets(release) {
-    const assets = Array.isArray(release?.assets) ? release.assets : [];
-    const installerAsset = assets.find((item) => /\.exe$/i.test(String(item?.name || ""))) || null;
-    const portableAsset = assets.find((item) => /\.zip$/i.test(String(item?.name || ""))) || null;
+function isMacAsset(name) {
+    return /\.(dmg|pkg)$/i.test(name) || /(?:^|[-_.])(mac|darwin|osx)(?:[-_.]|$)/i.test(name);
+}
+
+function isWinAsset(name) {
+    return /\.(exe|msi)$/i.test(name) || /(?:^|[-_.])(win|win32|win64)(?:[-_.]|$)/i.test(name);
+}
+
+function matchesArch(name, targetArch) {
+    const cleanArch = String(targetArch || "").toLowerCase();
+    if (cleanArch === "arm64") {
+        return /(?:^|[-_.])(arm64|aarch64|apple[-_]?silicon)(?:[-_.]|$)/i.test(name);
+    }
+    if (cleanArch === "x64" || cleanArch === "x86_64" || cleanArch === "amd64") {
+        return /(?:^|[-_.])(x64|x86_64|amd64|intel)(?:[-_.]|$)/i.test(name);
+    }
+    return false;
+}
+
+function isUniversalAsset(name) {
+    return /(?:^|[-_.])universal(?:[-_.]|$)/i.test(name);
+}
+
+function selectReleaseAssets(rawAssets, { platform = process.platform, arch = process.arch } = {}) {
+    const entries = (Array.isArray(rawAssets) ? rawAssets : [])
+        .map((item) => ({
+            name: String(item?.name || "").trim(),
+            url: String(item?.url || item?.browser_download_url || "").trim(),
+            size: typeof item?.size === "number" ? item.size : 0,
+        }))
+        .filter((item) => item.name && item.url);
+
+    let installerAsset = null;
+    let portableAsset = null;
+
+    if (platform === "darwin") {
+        const dmgAssets = entries.filter((item) => /\.dmg$/i.test(item.name) || /\.dmg$/i.test(item.url));
+        installerAsset = dmgAssets.find((item) => matchesArch(item.name, arch))
+            || dmgAssets.find((item) => isUniversalAsset(item.name))
+            || dmgAssets[0]
+            || null;
+
+        const macZips = entries.filter((item) => isMacAsset(item.name) && (/\.zip$/i.test(item.name) || /\.zip$/i.test(item.url)));
+        portableAsset = macZips.find((item) => matchesArch(item.name, arch))
+            || macZips.find((item) => isUniversalAsset(item.name))
+            || macZips[0]
+            || null;
+    } else {
+        const exeAssets = entries.filter((item) => /\.exe$/i.test(item.name) || /\.exe$/i.test(item.url));
+        installerAsset = exeAssets.find((item) => isWinAsset(item.name))
+            || exeAssets[0]
+            || null;
+
+        const winZips = entries.filter((item) => !isMacAsset(item.name) && (/\.zip$/i.test(item.name) || /\.zip$/i.test(item.url)));
+        portableAsset = winZips.find((item) => isWinAsset(item.name))
+            || winZips[0]
+            || null;
+    }
+
     return {
-        installerUrl: installerAsset ? String(installerAsset.browser_download_url || "").trim() : "",
-        installerName: installerAsset ? String(installerAsset.name || "").trim() : "",
-        installerSize: installerAsset && typeof installerAsset.size === "number" ? installerAsset.size : 0,
-        portableUrl: portableAsset ? String(portableAsset.browser_download_url || "").trim() : "",
-        portableName: portableAsset ? String(portableAsset.name || "").trim() : "",
+        installerUrl: installerAsset ? installerAsset.url : "",
+        installerName: installerAsset ? installerAsset.name : "",
+        installerSize: installerAsset ? installerAsset.size : 0,
+        portableUrl: portableAsset ? portableAsset.url : "",
+        portableName: portableAsset ? portableAsset.name : "",
     };
+}
+
+function findReleaseAssets(release, options) {
+    return selectReleaseAssets(release?.assets, options);
 }
 
 async function fetchWithTimeout(fetchImpl, url, init, timeoutMs) {
@@ -49,14 +108,8 @@ function isGithubRateLimited(response, bodyText) {
     return /rate limit/i.test(String(bodyText || ""));
 }
 
-function parseExpandedAssetsHtml(html, webBaseUrl) {
-    const result = {
-        installerUrl: "",
-        installerName: "",
-        installerSize: 0,
-        portableUrl: "",
-        portableName: "",
-    };
+function parseExpandedAssetsHtml(html, webBaseUrl, options) {
+    const candidates = [];
     const source = String(html || "");
     const anchorRe = /<a\b[^>]*href="([^"]*\/releases\/download\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
     let match;
@@ -77,16 +130,13 @@ function parseExpandedAssetsHtml(html, webBaseUrl) {
             fallbackName = String(rawHref.split("/").pop() || "").trim();
         }
         const displayName = strippedText || fallbackName;
-        if (!result.installerUrl && (/\.exe$/i.test(rawHref) || /\.exe$/i.test(displayName))) {
-            result.installerUrl = fullUrl;
-            result.installerName = displayName;
-            result.installerSize = 0;
-        } else if (!result.portableUrl && (/\.zip$/i.test(rawHref) || /\.zip$/i.test(displayName))) {
-            result.portableUrl = fullUrl;
-            result.portableName = displayName;
-        }
+        candidates.push({
+            name: displayName || fallbackName,
+            url: fullUrl,
+            size: 0,
+        });
     }
-    return result;
+    return selectReleaseAssets(candidates, options);
 }
 
 // Explicit fallback for external GitHub REST API unauthenticated rate-limiting (60/hour per IP,
@@ -99,6 +149,8 @@ async function checkGithubWebReleaseFallback({
     fetchImpl,
     webBaseUrl,
     timeoutMs,
+    platform,
+    arch,
 }) {
     const cleanWebBase = String(webBaseUrl || "https://github.com").replace(/\/+$/, "");
     try {
@@ -199,7 +251,7 @@ async function checkGithubWebReleaseFallback({
                 );
                 if (assetsResponse.ok) {
                     const html = await assetsResponse.text();
-                    assetInfo = parseExpandedAssetsHtml(html, cleanWebBase);
+                    assetInfo = parseExpandedAssetsHtml(html, cleanWebBase, { platform, arch });
                 }
             } catch {
                 // Keep has-update result with htmlUrl even if expanded asset list fetch fails.
@@ -237,6 +289,8 @@ async function checkGithubReleaseUpdate({
     fetchImpl = fetch,
     apiBaseUrl = "https://api.github.com",
     webBaseUrl = "https://github.com",
+    platform = process.platform,
+    arch = process.arch,
 }) {
     const repoFromChannels = channelsConfig?.updateSettings?.githubRepo;
     const repo = String(repoFromChannels || updateConfig?.githubRepo || "").trim().replace(/^https?:\/\/github\.com\//i, "").replace(/\.git$/i, "").replace(/\/+$/, "");
@@ -318,6 +372,8 @@ async function checkGithubReleaseUpdate({
                 fetchImpl,
                 webBaseUrl: cleanWebBase,
                 timeoutMs,
+                platform,
+                arch,
             });
             if (fallback.ok) {
                 return fallback.result;
@@ -348,7 +404,7 @@ async function checkGithubReleaseUpdate({
         const release = await response.json();
         const latestVersion = String(release?.tag_name || release?.name || currentVersion).trim();
         const hasUpdate = isNewerVersion(latestVersion, currentVersion);
-        const assetInfo = findReleaseAssets(release);
+        const assetInfo = findReleaseAssets(release, { platform, arch });
         return {
             status: hasUpdate ? "has-update" : "up-to-date",
             currentVersion,

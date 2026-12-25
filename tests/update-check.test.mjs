@@ -74,6 +74,8 @@ test("发现 GitHub 新版本时正确提取安装包与绿色版下载链接及
                 fallbackDownloadUrl: "https://pan.example.com/s/qiguang",
             },
             apiBaseUrl: `http://127.0.0.1:${port}`,
+            platform: "win32",
+            arch: "x64",
         });
 
         assert.equal(result.status, "has-update");
@@ -200,6 +202,8 @@ test("GitHub API 限流(403)时自动回退网页版发布入口并正确提取�
             updateConfig: { githubRepo: "demo-owner/qiguang-canvas" },
             apiBaseUrl: `http://127.0.0.1:${apiPort}`,
             webBaseUrl: `http://127.0.0.1:${webPort}`,
+            platform: "win32",
+            arch: "x64",
         });
 
         assert.equal(result.status, "has-update");
@@ -270,4 +274,58 @@ test("检查更新网络超时返回 unreachable 与 timeout 原因", async () =
     });
     assert.equal(result.status, "unreachable");
     assert.equal(result.reason, "timeout");
+});
+
+test("混合 Win/Mac 发布产物时按系统与芯片架构精准匹配安装包与压缩包（REST 与 HTML 回退一致）", async () => {
+    const assets = [
+        { name: "栖光画境-1.0.10-win-x64.exe", size: 100000000, browser_download_url: "https://github.com/demo/repo/releases/download/v1.0.10/win.exe" },
+        { name: "栖光画境-1.0.10-win-x64.zip", size: 130000000, browser_download_url: "https://github.com/demo/repo/releases/download/v1.0.10/win.zip" },
+        { name: "qiguang-huajing-1.0.10-mac-arm64.dmg", size: 110000000, browser_download_url: "https://github.com/demo/repo/releases/download/v1.0.10/mac-arm64.dmg" },
+        { name: "qiguang-huajing-1.0.10-mac-arm64.zip", size: 108000000, browser_download_url: "https://github.com/demo/repo/releases/download/v1.0.10/mac-arm64.zip" },
+        { name: "qiguang-huajing-1.0.10-mac-x64.dmg", size: 115000000, browser_download_url: "https://github.com/demo/repo/releases/download/v1.0.10/mac-x64.dmg" },
+        { name: "qiguang-huajing-1.0.10-mac-x64.zip", size: 112000000, browser_download_url: "https://github.com/demo/repo/releases/download/v1.0.10/mac-x64.zip" },
+    ];
+    const html = `<ul>${assets.map((a) => `<li><a href="${a.browser_download_url.replace("https://github.com", "")}"><span>${a.name}</span></a></li>`).join("")}</ul>`;
+
+    const restFetch = async () => new Response(JSON.stringify({ tag_name: "v1.0.10", assets }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+    });
+    const fallbackFetch = async (url) => {
+        if (url.includes("/repos/")) return new Response("rate limit", { status: 403, headers: { "x-ratelimit-remaining": "0" } });
+        if (url.includes("/expanded_assets/")) return new Response(html, { status: 200, headers: { "content-type": "text/html" } });
+        return new Response(JSON.stringify({ tag_name: "v1.0.10" }), { status: 200, headers: { "content-type": "application/json" } });
+    };
+
+    for (const fetchImpl of [restFetch, fallbackFetch]) {
+        const win = await checkGithubReleaseUpdate({ currentVersion: "v1.0.9", updateConfig: { githubRepo: "demo/repo" }, fetchImpl, platform: "win32", arch: "x64" });
+        assert.equal(win.installerName, "栖光画境-1.0.10-win-x64.exe");
+        assert.equal(win.portableName, "栖光画境-1.0.10-win-x64.zip");
+
+        const arm = await checkGithubReleaseUpdate({ currentVersion: "v1.0.9", updateConfig: { githubRepo: "demo/repo" }, fetchImpl, platform: "darwin", arch: "arm64" });
+        assert.equal(arm.installerName, "qiguang-huajing-1.0.10-mac-arm64.dmg");
+        assert.equal(arm.portableName, "qiguang-huajing-1.0.10-mac-arm64.zip");
+
+        const intel = await checkGithubReleaseUpdate({ currentVersion: "v1.0.9", updateConfig: { githubRepo: "demo/repo" }, fetchImpl, platform: "darwin", arch: "x64" });
+        assert.equal(intel.installerName, "qiguang-huajing-1.0.10-mac-x64.dmg");
+        assert.equal(intel.portableName, "qiguang-huajing-1.0.10-mac-x64.zip");
+    }
+});
+
+test("macOS POSIX 开发路径 node_modules/electron 不会被误判为便携安装", () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "qg-mac-portable-"));
+    try {
+        const fakeDevExecDir = path.join(tmpRoot, "node_modules", "electron", "dist", "Electron.app", "Contents", "MacOS");
+        fs.mkdirSync(fakeDevExecDir, { recursive: true });
+        fs.writeFileSync(path.join(fakeDevExecDir, "portable.flag"), "", "utf8");
+        const resolved = resolveDataDir({
+            appDataDir: path.join(tmpRoot, "Library", "Application Support"),
+            documentsDir: path.join(tmpRoot, "Documents"),
+            execPath: path.join(fakeDevExecDir, "Electron"),
+            isPackaged: true,
+        });
+        assert.equal(resolved, path.resolve(path.join(tmpRoot, "Documents", "栖光画境数据")));
+    } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
 });

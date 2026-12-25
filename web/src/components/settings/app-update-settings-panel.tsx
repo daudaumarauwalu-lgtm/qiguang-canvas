@@ -62,6 +62,17 @@ export function AppUpdateSettingsPanel() {
     const releasesPageUrl = updateResult?.htmlUrl || (repo ? `https://github.com/${repo}/releases` : "");
     const fallbackUrl = String(updateResult?.fallbackDownloadUrl || updateSettings.fallbackDownloadUrl || "").trim();
     const fallbackNotice = String(updateResult?.fallbackNotice || updateSettings.fallbackNotice || "").trim();
+    const runtimePlatform = typeof window !== "undefined" ? window.desktopApi?.getRuntimeInfo?.()?.platform : undefined;
+    const isMacRuntime = runtimePlatform === "darwin" || /\.dmg$/i.test(updateResult?.installerName || "");
+    const macArchSuffix = /arm64/i.test(updateResult?.installerName || "")
+        ? " · Apple 芯片"
+        : /x64|x86_64|intel/i.test(updateResult?.installerName || "")
+          ? " · Intel 芯片"
+          : "";
+    const installerButtonLabel = isMacRuntime
+        ? `下载新版 Mac 安装包 (.dmg)${macArchSuffix}${updateResult?.installerSize ? ` · ${formatFileSize(updateResult.installerSize)}` : ""}`
+        : `下载新版安装包 (.exe)${updateResult?.installerSize ? ` · ${formatFileSize(updateResult.installerSize)}` : ""}`;
+    const portableButtonLabel = isMacRuntime ? "下载新版 Mac 压缩包 (.zip)" : "下载免安装绿色版 (.zip)";
 
     const statusTag = checking ? (
         <Tag color="processing" className="!m-0">正在检查…</Tag>
@@ -125,12 +136,12 @@ export function AppUpdateSettingsPanel() {
                                 <Space wrap>
                                     {updateResult.installerUrl && (
                                         <Button type="primary" icon={<Download className="size-4" />} onClick={() => openExternal(updateResult.installerUrl)}>
-                                            下载新版安装包 (.exe){updateResult.installerSize ? ` · ${formatFileSize(updateResult.installerSize)}` : ""}
+                                            {installerButtonLabel}
                                         </Button>
                                     )}
                                     {updateResult.portableUrl && (
                                         <Button icon={<FolderArchive className="size-4" />} onClick={() => openExternal(updateResult.portableUrl)}>
-                                            下载免安装绿色版 (.zip)
+                                            {portableButtonLabel}
                                         </Button>
                                     )}
                                     {releasesPageUrl && (
@@ -148,7 +159,9 @@ export function AppUpdateSettingsPanel() {
                                     )}
                                 </Space>
                                 <div className="text-xs opacity-75">
-                                    不更新也能正常使用；下载新版本后直接覆盖安装或解压替换即可，所有画布、素材与模型密钥都会完整保留。
+                                    {isMacRuntime
+                                        ? "下载 .dmg 后拖入「应用程序」覆盖即可，所有画布、素材与密钥完整保留；首次打开如提示“无法验证开发者”，请右键图标点「打开」。"
+                                        : "不更新也能正常使用；下载新版本后直接覆盖安装或解压替换即可，所有画布、素材与模型密钥都会完整保留。"}
                                 </div>
                             </div>
                         }

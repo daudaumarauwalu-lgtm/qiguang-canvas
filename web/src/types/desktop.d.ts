@@ -4,6 +4,8 @@ export type DesktopRuntimeInfo = {
     isDesktop: boolean;
     appName: string;
     appVersion: string;
+    platform?: string;
+    arch?: string;
     proxyBaseUrl: string;
     dataDir: string;
     configDir: string;
