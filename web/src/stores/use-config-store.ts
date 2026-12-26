@@ -830,7 +830,7 @@ function normalizeChannels(config: AiConfig) {
                 return createBuiltinQiguangChannel(channel.apiKey || "");
             }
             const nextTimeoutMs =
-                channel?.id === QIGUANG_CHANNEL_ID && (!channel.timeoutMs || channel.timeoutMs === 120000)
+                channel?.id === QIGUANG_CHANNEL_ID && (!channel.timeoutMs || channel.timeoutMs === 120000 || channel.timeoutMs === 300000)
                     ? QIGUANG_DEFAULT_TIMEOUT_MS
                     : channel.timeoutMs;
             return createModelChannel({

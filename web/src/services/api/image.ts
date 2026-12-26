@@ -9,7 +9,7 @@ import { outboundReferenceImageToDataUrl, outboundReferenceImageToFile } from "@
 import type { ReferenceImage } from "@/types/image";
 import { normalizeImageCount } from "@/lib/platform-model-parameters";
 import { computeMediaSize, inferMediaRatio, inferMediaScale, normalizeValidImageDimensions } from "@/lib/media-size";
-import { isQiguangOfficialChannel } from "@/lib/qiguang-relay-preset";
+import { isQiguangOfficialChannel, QIGUANG_DEFAULT_TIMEOUT_MS } from "@/lib/qiguang-relay-preset";
 import { scheduleQiguangBalanceRefresh } from "@/stores/use-qiguang-balance-store";
 import { isPublicHttpUrl, resolveQiguangReferenceUrl } from "./qiguang-media";
 import {
@@ -336,6 +336,16 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
               ? inferredScale.toUpperCase()
               : "")
         : "";
+    const buildImageHeaders = (contentType?: string) => {
+        const hdrs: Record<string, string> = { ...aiHeaders(requestConfig, contentType) };
+        if (isQiguang) {
+            const cur = Number(hdrs["x-qiguang-timeout-ms"] || 0);
+            if (!Number.isFinite(cur) || cur < QIGUANG_DEFAULT_TIMEOUT_MS) {
+                hdrs["x-qiguang-timeout-ms"] = String(QIGUANG_DEFAULT_TIMEOUT_MS);
+            }
+        }
+        return hdrs;
+    };
     options?.onProgress?.({ stage: "submitting" });
     let genSettled = false;
     const genTimer = globalThis.setTimeout(() => {
@@ -358,7 +368,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
                 ...(isGptImage ? { output_format: IMAGE_OUTPUT_FORMAT } : {}),
             },
             {
-                headers: aiHeaders(requestConfig, "application/json"),
+                headers: buildImageHeaders("application/json"),
                 signal: options?.signal,
             },
         );
@@ -607,6 +617,16 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
     const imageField = files.length > 1 ? "image[]" : "image";
     files.forEach((file) => formData.append(imageField, file));
 
+    const buildImageHeaders = (contentType?: string) => {
+        const hdrs: Record<string, string> = { ...aiHeaders(requestConfig, contentType) };
+        if (isQiguang) {
+            const cur = Number(hdrs["x-qiguang-timeout-ms"] || 0);
+            if (!Number.isFinite(cur) || cur < QIGUANG_DEFAULT_TIMEOUT_MS) {
+                hdrs["x-qiguang-timeout-ms"] = String(QIGUANG_DEFAULT_TIMEOUT_MS);
+            }
+        }
+        return hdrs;
+    };
     let editSettled = false;
     let editTimer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -615,7 +635,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
         editTimer = globalThis.setTimeout(() => {
             if (!editSettled && !options?.signal?.aborted) options?.onProgress?.({ stage: "processing" });
         }, 150);
-        const response = await axios.post<ImageApiResponse>(aiApiUrl(requestConfig, "/images/edits"), formData, { headers: aiHeaders(requestConfig), signal: options?.signal });
+        const response = await axios.post<ImageApiResponse>(aiApiUrl(requestConfig, "/images/edits"), formData, { headers: buildImageHeaders(), signal: options?.signal });
         editSettled = true;
         if (!options?.signal?.aborted) options?.onProgress?.({ stage: "delivering" });
         const images = await parseImagePayload(response.data);
@@ -650,7 +670,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
                         ...(refUrls.length === 1 ? { image: refUrls[0] } : {}),
                         ...(refUrls.length ? { images: refUrls } : {}),
                     },
-                    { headers: aiHeaders(requestConfig, "application/json"), signal: options?.signal },
+                    { headers: buildImageHeaders("application/json"), signal: options?.signal },
                 );
                 fallbackSettled = true;
                 if (!options?.signal?.aborted) options?.onProgress?.({ stage: "delivering" });

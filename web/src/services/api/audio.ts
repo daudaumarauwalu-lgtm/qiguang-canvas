@@ -438,10 +438,18 @@ async function requestAudioGenerationsResult(
         }
         options?.onProgress?.({ stage: "accepted", taskId });
 
+        const maxWaitMs = isQiguang ? 7_320_000 : 3_600_000;
+        const startedAt = Date.now();
+        const deadline = startedAt + maxWaitMs;
+        const audioPollDelayMs = (elapsedMs: number) => {
+            if (elapsedMs < 2 * 60_000) return 3000;
+            if (elapsedMs < 10 * 60_000) return 6000;
+            return 12_000;
+        };
         let consecutivePollErrors = 0;
-        for (let attempt = 0; attempt < 240; attempt += 1) {
+        while (Date.now() < deadline) {
             options?.signal?.throwIfAborted();
-            await wait(2500, options?.signal);
+            await wait(audioPollDelayMs(Date.now() - startedAt), options?.signal);
             let pollRes;
             try {
                 pollRes = await axios.get<AudioGenerationPayload>(
@@ -454,7 +462,8 @@ async function requestAudioGenerationsResult(
                 const status = axios.isAxiosError(pollErr) ? pollErr.response?.status : undefined;
                 if (status === 401 || status === 403 || status === 404) throw pollErr;
                 consecutivePollErrors += 1;
-                if (consecutivePollErrors >= 4 || attempt >= 239) throw pollErr;
+                if (consecutivePollErrors >= 12 || Date.now() >= deadline) throw pollErr;
+                await wait(Math.min(30_000, 3_000 * consecutivePollErrors), options?.signal);
                 continue;
             }
             const polled = unwrapAudioGenerationPayload(pollRes.data);
@@ -487,8 +496,9 @@ async function requestAudioGenerationsResult(
                     apiText("audioGenerationFailed");
                 throw new Error(humanizeUpstreamRelayError(errMsg));
             }
+            options?.onProgress?.({ stage: "processing", taskId, taskStatus: status || "processing" });
         }
-        throw new Error(apiText("audioGenerationFailed"));
+        throw new Error(isQiguang ? "音频生成超过2小时未完成，中转站会自动退费，请稍后刷新查看" : "音频生成超时，请稍后重试");
     } catch (error) {
         throw new Error(await readAxiosErrorAsync(error, apiText("audioGenerationFailed")));
     }

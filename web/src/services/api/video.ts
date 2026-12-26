@@ -75,13 +75,23 @@ export async function requestVideoGeneration(config: AiConfig, prompt: string, r
     return waitForVideoGenerationTask(config, await createVideoGenerationTask(config, prompt, references, options), options);
 }
 
+function videoPollDelayMs(elapsedMs: number): number {
+    if (elapsedMs < 2 * 60_000) return 3000;
+    if (elapsedMs < 10 * 60_000) return 6000;
+    if (elapsedMs < 30 * 60_000) return 10_000;
+    return 15_000;
+}
+
 export async function waitForVideoGenerationTask(config: AiConfig, task: VideoGenerationTask, options?: VideoMediaOptions): Promise<VideoGenerationResult> {
     const channel = resolveModelChannel(config, task.model);
     const requestConfig = resolveModelRequestConfig(config, task.model);
     const isQiguang = isQiguangOfficialChannel(channel, requestConfig.baseUrl);
+    const maxTransientErrors = isQiguang ? 20 : 8;
+    const thirdPartyDeadline = Date.now() + 7_200_000;
+    const startedAt = Date.now();
     try {
         let consecutivePollErrors = 0;
-        for (let attempt = 0; attempt < 360; attempt += 1) {
+        while (isQiguang || Date.now() < thirdPartyDeadline) {
             if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
             let state: VideoGenerationTaskState;
             try {
@@ -91,15 +101,21 @@ export async function waitForVideoGenerationTask(config: AiConfig, task: VideoGe
                 if (options?.signal?.aborted || axios.isCancel(error) || (error instanceof DOMException && error.name === "AbortError")) {
                     throw error;
                 }
+                const status = axios.isAxiosError(error)
+                    ? error.response?.status
+                    : (error as { httpStatus?: number })?.httpStatus;
+                if (status === 401 || status === 403 || status === 404) throw error;
                 consecutivePollErrors += 1;
-                if (consecutivePollErrors >= 4 || attempt >= 359) throw error;
-                await delay(2500 * consecutivePollErrors, options?.signal);
+                if (consecutivePollErrors >= maxTransientErrors) throw error;
+                await delay(Math.min(30_000, 3_000 * consecutivePollErrors), options?.signal);
                 continue;
             }
             if (state.status === "completed") return state.result;
             if (state.status === "failed") throw videoTaskFailed(state.error, state.needsReview);
-            if (attempt === 359) throw new Error(apiText("videoTimeout", { provider: "" }));
-            await delay(2500, options?.signal);
+            if (!isQiguang && Date.now() >= thirdPartyDeadline) {
+                throw new Error(apiText("videoTimeout", { provider: "" }));
+            }
+            await delay(videoPollDelayMs(Date.now() - startedAt), options?.signal);
         }
         throw new Error(apiText("videoTimeout", { provider: "" }));
     } finally {
@@ -499,8 +515,18 @@ const QIGUANG_VIDEO_EDIT_MODELS = new Set([
     "seedance2.0-mini-a",
     "seedance-2.5",
     "seedance-2.5-pack",
+    "seedance-2.5-plus-pack",
     "seedance-2.5-flash",
     "seedance-2.5-flash-pack",
+    "seedance2.6",
+    "seedance2.6-a",
+    "seedance-2.6",
+    "seedance2.6-flash",
+    "seedance2.6-flash-a",
+    "seedance-2.6-flash",
+    "seedance-2.6-pack",
+    "seedance-2.6-plus-pack",
+    "seedance-2.6-flash-pack",
     "seedance-2.0",
     "seedance-2.0-pack",
     "seedance-2.0-fast",
@@ -756,6 +782,14 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     }
 }
 
+async function wrapVideoPollError(error: unknown): Promise<Error & { httpStatus?: number }> {
+    const wrapped = new Error(await readAxiosErrorAsync(error, apiText("videoTaskQueryFailed"))) as Error & { httpStatus?: number };
+    if (axios.isAxiosError(error) && typeof error.response?.status === "number") {
+        wrapped.httpStatus = error.response.status;
+    }
+    return wrapped;
+}
+
 async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, options?: VideoMediaOptions): Promise<VideoGenerationTaskState> {
     try {
         const video = unwrapVideoResponse((await axios.get<ApiVideoResponse>(aiApiUrl(config, `/videos/${task.id}`), { headers: aiHeaders(config), signal: options?.signal })).data);
@@ -785,7 +819,7 @@ async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, 
         });
         return { status: "pending" };
     } catch (error) {
-        throw new Error(await readAxiosErrorAsync(error, apiText("videoTaskQueryFailed")));
+        throw await wrapVideoPollError(error);
     }
 }
 
@@ -905,7 +939,7 @@ async function pollGeminiVideoTask(config: AiConfig, task: VideoGenerationTask, 
             return { status: "completed", result: { blob: retryRes.data } };
         }
     } catch (error) {
-        throw new Error(await readAxiosErrorAsync(error, apiText("videoTaskQueryFailed")));
+        throw await wrapVideoPollError(error);
     }
 }
 
@@ -1031,7 +1065,9 @@ export function resolveQiguangVideoResolution(rawModelName: string, rawQuality: 
             m === "seedance-2.5" ||
             m === "seedance-2.5-pack" ||
             m === "seedance-2.0" ||
-            m === "seedance-2.0-pack")
+            m === "seedance-2.0-pack" ||
+            m.startsWith("seedance2.6") ||
+            m.startsWith("seedance-2.6"))
     ) {
         if (norm === "1080p" || norm === "4k") return "720p";
     }

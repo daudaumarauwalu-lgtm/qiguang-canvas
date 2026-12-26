@@ -6,7 +6,7 @@ export const QIGUANG_RELAY_NAME = "栖光中转站";
 export const QIGUANG_RELAY_BASE_URL = "https://qiguanghuajing.org";
 export const QIGUANG_RELAY_MODELS_URL = "https://qiguanghuajing.org/channels#qg-models";
 export const QIGUANG_PRICING_API_PATH = "/api/pricing";
-export const QIGUANG_DEFAULT_TIMEOUT_MS = 300000;
+export const QIGUANG_DEFAULT_TIMEOUT_MS = 660000;
 export const QIGUANG_RECHARGE_WECHAT = "thlwjylh02";
 
 export function isQiguangOfficialChannel(channel?: Partial<ModelChannel> | null, baseUrl?: string): boolean {

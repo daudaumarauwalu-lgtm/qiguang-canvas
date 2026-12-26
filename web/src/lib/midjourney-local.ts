@@ -311,7 +311,7 @@ export async function runLocalMidjourneyProxyTask(
     options?.onProgress?.({ stage: "accepted", taskId, taskStatus: "submitted" });
 
     const pollIntervalMs = Math.max(200, options?.pollIntervalMs ?? 2500);
-    const maxTimeoutMs = Math.max(10_000, options?.timeoutMs ?? Math.max(Number(options?.channel?.timeoutMs) || 0, 10 * 60_000));
+    const maxTimeoutMs = Math.max(10_000, options?.timeoutMs ?? Math.max(Number(options?.channel?.timeoutMs) || 0, 11 * 60_000));
     const deadline = Date.now() + maxTimeoutMs;
 
     let consecutivePollErrors = 0;
@@ -333,7 +333,7 @@ export async function runLocalMidjourneyProxyTask(
         } catch (error) {
             if (options?.signal?.aborted) throw error;
             consecutivePollErrors += 1;
-            if (consecutivePollErrors >= 4) {
+            if (consecutivePollErrors >= 6) {
                 throw new Error(`Midjourney 查询任务网络中断：${error instanceof Error ? error.message : String(error)}`);
             }
             continue;
@@ -344,7 +344,7 @@ export async function runLocalMidjourneyProxyTask(
                 throw new Error(`Midjourney 查询任务鉴权失败（HTTP ${pollRes.status}），请检查 API Key`);
             }
             consecutivePollErrors += 1;
-            if (pollRes.status === 404 || pollRes.status === 400 || pollRes.status === 422 || consecutivePollErrors >= 4) {
+            if (pollRes.status === 404 || pollRes.status === 400 || pollRes.status === 422 || consecutivePollErrors >= 6) {
                 const detail = await pollRes.text().catch(() => "");
                 throw new Error(`Midjourney 查询任务失败（HTTP ${pollRes.status}）${detail ? `：${detail.slice(0, 140)}` : ""}`);
             }

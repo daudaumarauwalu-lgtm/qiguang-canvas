@@ -77,6 +77,32 @@ export function resolveLocalVideoCapabilities(
         videoEditResolutions = ["480", "720"];
         videoEditLocksAdaptiveRatio = true;
         defaultModes = ["frames", "reference", "video_edit"];
+    } else if (rawName === "seedance2.6" || rawName === "seedance2.6-a" || rawName === "seedance-2.6") {
+        resolutions = ["720", "1080", "4k"];
+        supportsAdaptiveRatio = true;
+        supportsVideoEdit = true;
+        videoEditResolutions = ["720"];
+        videoEditLocksAdaptiveRatio = true;
+        defaultModes = ["frames", "reference", "video_edit"];
+    } else if (rawName === "seedance2.6-flash" || rawName === "seedance2.6-flash-a" || rawName === "seedance-2.6-flash") {
+        resolutions = ["720", "1080"];
+        supportsAdaptiveRatio = true;
+        supportsVideoEdit = true;
+        videoEditResolutions = ["720"];
+        videoEditLocksAdaptiveRatio = false;
+        defaultModes = ["reference", "video_edit"];
+    } else if (
+        rawName === "seedance-2.6-pack" ||
+        rawName === "seedance-2.6-plus-pack" ||
+        rawName === "seedance-2.6-flash-pack" ||
+        rawName === "seedance-2.5-plus-pack"
+    ) {
+        resolutions = ["720"];
+        supportsAdaptiveRatio = true;
+        supportsVideoEdit = true;
+        videoEditResolutions = ["720"];
+        videoEditLocksAdaptiveRatio = true;
+        defaultModes = ["frames", "reference", "video_edit"];
     } else if (
         rawName === "seedance2.5-flash-a" ||
         rawName === "seedance2.0-fast-a" ||
