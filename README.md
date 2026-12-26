@@ -5,7 +5,7 @@
 <h1 align="center">栖光画境 · 本地桌面版</h1>
 
 <p align="center">
-  纯本地运行的免费开源无限画布桌面软件（Windows 版）<br/>
+  纯本地运行的免费开源无限画布桌面软件（Windows / macOS 双平台）<br/>
   打开即用 · 无需登录 · 本地保存数据 · 零跨域调用中转站 · 模型配置单独立可分享
 </p>
 
@@ -37,7 +37,7 @@
 </p>
 
 - 🎬 **直接下载高清视频教程（29.6 MB，1080p）**：[栖光画境-新手详细视频教程.mp4](https://github.com/daudaumarauwalu-lgtm/qiguang-canvas/releases/download/v1.0.2/qiguang-canvas-tutorial-v1.0.2.mp4)
-- 📦 **下载最新 Windows / macOS 桌面版**：[前往 Releases 下载最新版（v1.0.11+）](https://github.com/daudaumarauwalu-lgtm/qiguang-canvas/releases/latest)
+- 📦 **下载最新 Windows / macOS 桌面版**：[前往 Releases 下载最新版（v1.0.12+）](https://github.com/daudaumarauwalu-lgtm/qiguang-canvas/releases/latest)
 
 ---
 

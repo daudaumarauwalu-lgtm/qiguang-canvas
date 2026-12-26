@@ -22,7 +22,7 @@
       "baseUrl": "https://qiguanghuajing.org",
       "apiKey": "",
       "apiFormat": "openai",
-      "timeoutMs": 300000,
+      "timeoutMs": 660000,
       "models": [
         {
           "id": "seedance-2.5@稳定",

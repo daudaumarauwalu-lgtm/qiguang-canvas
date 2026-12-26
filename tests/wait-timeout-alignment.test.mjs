@@ -24,7 +24,7 @@ async function bundleTs(entryPath, prefix = "qg-wait-align-") {
             "#canvas-database-scope": path.resolve("web/src/lib/canvas-database-scope.ts"),
         },
         define: {
-            __APP_VERSION__: '"v1.0.11"',
+            __APP_VERSION__: '"v1.0.12"',
             __APP_RELEASES__: "[]",
         },
     });
@@ -99,6 +99,11 @@ test("wait/timeout alignment: image timeout constant, migration, and Seedance 2.
 
     const zhSrc = fs.readFileSync(path.resolve("web/src/i18n/locales/zh-CN.ts"), "utf8");
     assert.match(zhSrc, /已暂停自动刷新/);
+
+    const defaultCfg = JSON.parse(fs.readFileSync(path.resolve("config/default-channels.json"), "utf8"));
+    const qgChannel = defaultCfg.channels.find((ch) => ch.id === "qiguang-official");
+    assert.ok(qgChannel, "qiguang-official channel should exist in default-channels.json");
+    assert.equal(qgChannel.timeoutMs, 660000);
 });
 
 test("waitForVideoGenerationTask fails immediately on HTTP 404/401 without retrying", async (t) => {
