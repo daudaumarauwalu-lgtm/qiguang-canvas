@@ -263,6 +263,59 @@ test("方案A：kling-4.5-pack 锁定最多2图首尾帧、muse-video-2.0 支持
     );
     assert.equal(hitCount, 0);
 
+    // 3b. kling-4.5 with max_images=9 rejects 10 images with accurate multi-ref wording (no "仅支持首帧或首尾帧")
+    const parsedMulti = presetMod.mod.parseQiguangPricingResponse({
+        success: true,
+        group_ratio: { 稳定: 1 },
+        data: [
+            {
+                model_name: "kling-4.5",
+                display_name: "kling-4.5",
+                media_kind: "video",
+                enable_groups: ["稳定"],
+                resolutions: ["480p", "1080p"],
+                aspect_ratios: ["16:9", "9:16", "1:1", "adaptive"],
+                min_seconds: 4,
+                max_seconds: 45,
+                max_images: 9,
+                supports_references: true,
+                supports_video_references: false,
+                supports_video_edit: false,
+            },
+        ],
+    });
+    const klingMultiModel = parsedMulti.models.find((m) => m.name === "kling-4.5");
+    assert.equal(klingMultiModel.videoCapabilities.maxImages, 9);
+    await assert.rejects(
+        () =>
+            videoMod.mod.createVideoGenerationTask(
+                {
+                    channelMode: "local",
+                    baseUrl,
+                    apiKey: "sk-qg",
+                    apiFormat: "openai",
+                    model: "qiguang-official::kling-4.5@稳定",
+                    videoModel: "qiguang-official::kling-4.5@稳定",
+                    videoMode: "reference",
+                    vquality: "480",
+                    videoAspectRatio: "adaptive",
+                    size: "auto",
+                    videoSeconds: "4",
+                    videoGenerateAudio: "false",
+                    channels: [{ id: "qiguang-official", name: "栖光", enabled: true, baseUrl, apiKey: "sk-qg", apiFormat: "openai", models: [klingMultiModel] }],
+                    models: [],
+                },
+                "十图拦截测试",
+                Array.from({ length: 10 }, (_, idx) => ({ id: String(idx + 1), dataUrl: `https://cdn.example.com/${idx + 1}.png` })),
+            ),
+        (err) => {
+            assert.match(err.message, /最多支持 9 张图片/);
+            assert.doesNotMatch(err.message, /仅支持首帧或首尾帧/);
+            return true;
+        },
+    );
+    assert.equal(hitCount, 0);
+
     // 4. Auto-strip generate_audio on 502 "Seedance 2.6 does not support these generation controls"
     const task = await videoMod.mod.createVideoGenerationTask(
         {

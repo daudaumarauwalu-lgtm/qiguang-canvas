@@ -569,7 +569,9 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
         }
         if (isKling45 && klingMaxImages && references.length > klingMaxImages) {
             throw new Error(
-                `该可灵 4.5 模型仅支持首帧或首尾帧（最多 ${klingMaxImages} 张图片），当前连接了 ${references.length} 张图片，请断开多余图片连线后重试`,
+                klingMaxImages <= 2
+                    ? `该可灵 4.5 模型仅支持首帧或首尾帧（最多 ${klingMaxImages} 张图片），当前连接了 ${references.length} 张图片，请断开多余图片连线后重试`
+                    : `该可灵 4.5 模型最多支持 ${klingMaxImages} 张图片，当前连接了 ${references.length} 张图片，请断开多余图片连线后重试`,
             );
         }
         if (isQiguangEdit) {
