@@ -254,3 +254,88 @@ test("桌面端主进程转发：消除跨域限制、剥离浏览器 Origin 并
         await relay?.close();
     }
 });
+
+test("本地代理：缓冲 POST 仅在 1200ms 内连接关闭时回退重试一次，超过 1200ms 绝不重试并转成大白话提示", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "qg-media-msg-"));
+    let mediaMod = null;
+    try {
+        const outFile = path.join(tmpDir, "qiguang-media.cjs");
+        await esbuild.build({
+            entryPoints: [path.resolve("web/src/services/api/qiguang-media.ts")],
+            outfile: outFile,
+            bundle: true,
+            format: "cjs",
+            platform: "node",
+            alias: {
+                "@": path.resolve("web/src"),
+                "#canvas-database-scope": path.resolve("web/src/lib/canvas-database-scope.ts"),
+            },
+            define: {
+                __APP_VERSION__: '"v1.0.0"',
+                __APP_RELEASES__: "[]",
+            },
+        });
+        mediaMod = require(outFile);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // Scenario A: Buffered POST drops immediately (<= 1200ms) -> fallback called once and returns 200
+    let fallbackCountA = 0;
+    const proxyA = await startLocalProxyServer({
+        fetchImpl: async () => {
+            throw new Error("net::ERR_CONNECTION_CLOSED");
+        },
+        fallbackFetchImpl: async () => {
+            fallbackCountA += 1;
+            return new Response(JSON.stringify({ ok: true }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+            });
+        },
+    });
+    try {
+        const resA = await fetch(`${proxyA.proxyBaseUrl}/https://relay.example.com/v1/images/generations`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ model: "midjourney", prompt: "test" }),
+        });
+        assert.equal(resA.status, 200);
+        assert.equal(fallbackCountA, 1);
+    } finally {
+        await proxyA.close();
+    }
+
+    // Scenario B: Buffered POST drops after > 1200ms -> NEVER retry (avoid duplicate billing) and return friendly Chinese message
+    let fallbackCountB = 0;
+    const proxyB = await startLocalProxyServer({
+        fetchImpl: async () => {
+            await new Promise((r) => setTimeout(r, 1350));
+            throw new Error("net::ERR_CONNECTION_CLOSED");
+        },
+        fallbackFetchImpl: async () => {
+            fallbackCountB += 1;
+            return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        },
+    });
+    try {
+        const resB = await fetch(`${proxyB.proxyBaseUrl}/https://relay.example.com/v1/images/generations`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ model: "midjourney", prompt: "test" }),
+        });
+        assert.equal(resB.status, 502);
+        assert.equal(fallbackCountB, 0);
+        const bodyB = await resB.json();
+        assert.match(bodyB.error, /网络连接中途断开/);
+        assert.match(bodyB.error, /net::ERR_CONNECTION_CLOSED/);
+    } finally {
+        await proxyB.close();
+    }
+
+    // Scenario C: humanizeUpstreamRelayError translates raw error idempotently
+    const humanized = mediaMod.humanizeUpstreamRelayError("中转站请求失败：net::ERR_CONNECTION_CLOSED");
+    assert.match(humanized, /网络连接中途断开/);
+    assert.match(humanized, /net::ERR_CONNECTION_CLOSED/);
+    assert.equal(mediaMod.humanizeUpstreamRelayError(humanized), humanized);
+});

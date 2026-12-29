@@ -40,6 +40,29 @@ const SKIP_RESPONSE_HEADERS = new Set([
 
 const MAX_BUFFERED_REQUEST_BYTES = 16 * 1024 * 1024;
 const MAX_UPLOAD_BODY_BYTES = 250 * 1024 * 1024;
+const EARLY_POST_TRANSPORT_RETRY_MAX_MS = 1200;
+const CONNECTION_CLOSED_FORMAT_RE = /(?:net::)?(ERR_CONNECTION_CLOSED|ERR_CONNECTION_RESET|ERR_CONNECTION_ABORTED|ERR_SOCKET_NOT_CONNECTED|ERR_HTTP2_PROTOCOL_ERROR|ERR_EMPTY_RESPONSE|ECONNRESET|UND_ERR_SOCKET)/i;
+const EARLY_POST_TRANSPORT_ERROR_RE = /ERR_CONNECTION_CLOSED|ERR_CONNECTION_RESET|ERR_CONNECTION_ABORTED|ERR_SOCKET_NOT_CONNECTED|ECONNRESET/i;
+
+function isEarlyPreConnectTransportError(error) {
+    if (!error) return false;
+    const candidates = [
+        error?.message,
+        error?.code,
+        error?.cause?.message,
+        error?.cause?.code,
+    ];
+    return candidates.some((item) => item && EARLY_POST_TRANSPORT_ERROR_RE.test(String(item)));
+}
+
+function formatProxyTransportError(reason) {
+    const raw = String(reason || "").trim();
+    const matched = raw.match(CONNECTION_CLOSED_FORMAT_RE);
+    if (matched) {
+        return `网络连接中途断开（${matched[0]}）：如开着梯子/代理，建议关闭代理直连或切换稳定节点后重试；若已等待较长时间，请先查看后台任务记录避免重复提交`;
+    }
+    return `中转站请求失败：${raw}`;
+}
 
 function readBody(req, maxBytes = MAX_UPLOAD_BODY_BYTES) {
     return new Promise((resolve, reject) => {
@@ -338,6 +361,7 @@ async function testChannelConnection(channel, options = {}) {
 async function startLocalProxyServer(options = {}) {
     const token = crypto.randomBytes(16).toString("hex");
     const customFetchImpl = typeof options?.fetchImpl === "function" ? options.fetchImpl : null;
+    const customFallbackFetchImpl = typeof options?.fallbackFetchImpl === "function" ? options.fallbackFetchImpl : null;
     const server = http.createServer(async (req, res) => {
         if (req.method === "OPTIONS") {
             res.writeHead(204, CORS_HEADERS);
@@ -385,18 +409,32 @@ async function startLocalProxyServer(options = {}) {
                     fetchInit.body = await readBody(req);
                 }
             }
-            const activeFetch = selectProxyFetch(customFetchImpl, target, fetchInit, shouldStreamUpload);
+            const fallbackFetch = customFallbackFetchImpl || fetch;
+            const selectedFetch = selectProxyFetch(customFetchImpl, target, fetchInit, shouldStreamUpload);
+            const activeFetch = selectedFetch === fetch ? fallbackFetch : selectedFetch;
+            const fetchStartedAt = Date.now();
             let upstream;
             try {
                 upstream = await activeFetch(target, fetchInit);
             } catch (primaryError) {
+                const elapsedMs = Date.now() - fetchStartedAt;
                 const isAbortOrTimeout =
                     controller.signal.aborted
                     || primaryError?.name === "AbortError"
                     || String(primaryError?.message || "").includes("PROXY_UPSTREAM_TIMEOUT");
-                if (activeFetch !== fetch && !hasRequestBody && !isAbortOrTimeout) {
-                    // Fallback to Node fetch once on idempotent GET/HEAD transport errors (e.g. Chromium HTTP/2 or proxy glitches)
-                    upstream = await fetch(target, fetchInit);
+                const canRetryGet = !hasRequestBody;
+                const canRetryEarlyPost =
+                    hasRequestBody
+                    && !shouldStreamUpload
+                    && elapsedMs <= EARLY_POST_TRANSPORT_RETRY_MAX_MS
+                    && isEarlyPreConnectTransportError(primaryError);
+                if (activeFetch !== fallbackFetch && !isAbortOrTimeout && (canRetryGet || canRetryEarlyPost)) {
+                    // Fallback to Node fetch once on idempotent GET/HEAD errors or immediate pre-connect socket resets on buffered POSTs
+                    try {
+                        upstream = await fallbackFetch(target, fetchInit);
+                    } catch (fallbackError) {
+                        throw canRetryEarlyPost ? primaryError : fallbackError;
+                    }
                 } else {
                     throw primaryError;
                 }
@@ -454,7 +492,7 @@ async function startLocalProxyServer(options = {}) {
                 sendJson(res, 504, { error: `请求中转站超时（${Math.round(timeoutMs / 1000)} 秒），请检查网络或调大渠道超时时间` });
             } else {
                 const reason = error instanceof Error ? error.message : String(error);
-                sendJson(res, 502, { error: `中转站请求失败：${reason}` });
+                sendJson(res, 502, { error: formatProxyTransportError(reason) });
             }
         }
     });
@@ -486,4 +524,6 @@ module.exports = {
     buildUpstreamHeaders,
     buildResponseHeaders,
     selectProxyFetch,
+    formatProxyTransportError,
+    isEarlyPreConnectTransportError,
 };

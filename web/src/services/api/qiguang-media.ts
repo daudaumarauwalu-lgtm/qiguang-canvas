@@ -3,6 +3,7 @@ import { buildApiUrl, buildChannelRequestHeaders, withLocalProxy, type AiConfig,
 
 const UPSTREAM_CHANNEL_KEY_MISSING_RE = /尚未配置上游渠道\s*Key|未配置上游渠道/i;
 const UPSTREAM_CHANNEL_HINT = "（您的软件密钥已生效；这是中转站后台暂未给该模型配置供货渠道密钥，请先切换其他模型或联系站长在后台补齐）";
+const CONNECTION_CLOSED_ERROR_RE = /(?:net::)?(ERR_CONNECTION_CLOSED|ERR_CONNECTION_RESET|ERR_CONNECTION_ABORTED|ERR_SOCKET_NOT_CONNECTED|ERR_HTTP2_PROTOCOL_ERROR|ERR_EMPTY_RESPONSE|ECONNRESET|UND_ERR_SOCKET)/i;
 
 const UPLOAD_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const MAX_UPLOAD_CACHE_ENTRIES = 200;
@@ -119,12 +120,16 @@ type InFlightUploadEntry = {
 const uploadUrlCache = new Map<string, CachedUploadEntry>();
 const inFlightUploads = new Map<string, InFlightUploadEntry>();
 
-/** Append a plain-language explanation when the relay reports a missing supplier channel key. */
+/** Append a plain-language explanation when the relay reports a missing supplier channel key or mid-flight socket drop. */
 export function humanizeUpstreamRelayError(message: string): string {
     const trimmed = String(message || "").trim();
     if (!trimmed) return "";
     if (UPSTREAM_CHANNEL_KEY_MISSING_RE.test(trimmed) && !trimmed.includes("您的软件密钥已生效")) {
         return `${trimmed}${UPSTREAM_CHANNEL_HINT}`;
+    }
+    const connMatch = trimmed.match(CONNECTION_CLOSED_ERROR_RE);
+    if (connMatch && !trimmed.includes("网络连接中途断开")) {
+        return `网络连接中途断开（${connMatch[0]}）：如开着梯子/代理，建议关闭代理直连或切换稳定节点后重试；若已等待较长时间，请先查看后台任务记录避免重复提交`;
     }
     return trimmed;
 }
