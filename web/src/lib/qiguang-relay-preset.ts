@@ -563,7 +563,10 @@ function extractLiveVideoCapabilities(item: QiguangPricingModelItem, modelName: 
         (Array.isArray(item.resolutions) && item.resolutions.length > 0) ||
         Array.isArray(item.aspect_ratios) ||
         typeof item.supports_video_edit === "boolean" ||
-        typeof item.supports_references === "boolean";
+        typeof item.supports_references === "boolean" ||
+        typeof item.supports_video_references === "boolean" ||
+        (typeof item.min_seconds === "number" && item.min_seconds > 0) ||
+        (typeof item.max_seconds === "number" && item.max_seconds > 0);
     if (!hasLive) return undefined;
 
     const mLow = modelName.trim().toLowerCase();
@@ -575,8 +578,20 @@ function extractLiveVideoCapabilities(item: QiguangPricingModelItem, modelName: 
         if (mapped.length > 0) caps.resolutions = [...new Set(mapped)];
     }
     if (Array.isArray(item.aspect_ratios) && item.aspect_ratios.length > 0) {
-        const ars = item.aspect_ratios.map((a) => String(a || "").trim().toLowerCase());
-        caps.supportsAdaptiveRatio = ars.includes("adaptive") || ars.includes("auto");
+        const ars = [...new Set(item.aspect_ratios.map((a) => String(a || "").trim().toLowerCase()).filter(Boolean))];
+        if (ars.length > 0) {
+            caps.aspectRatios = ars;
+            caps.supportsAdaptiveRatio = ars.includes("adaptive") || ars.includes("auto");
+        }
+    }
+    if (typeof item.min_seconds === "number" && Number.isFinite(item.min_seconds) && item.min_seconds > 0) {
+        caps.minSeconds = Math.floor(item.min_seconds);
+    }
+    if (typeof item.max_seconds === "number" && Number.isFinite(item.max_seconds) && item.max_seconds > 0) {
+        caps.maxSeconds = Math.floor(item.max_seconds);
+    }
+    if (typeof item.supports_video_references === "boolean") {
+        caps.supportsVideoReferences = item.supports_video_references;
     }
     if (typeof item.supports_video_edit === "boolean") {
         caps.supportsVideoEdit = item.supports_video_edit;

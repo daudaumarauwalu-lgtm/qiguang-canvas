@@ -7,6 +7,10 @@ export type LocalVideoCapabilities = {
     supportsVideoEdit: boolean;
     resolutions: string[];
     videoEditResolutions: string[];
+    aspectRatios?: string[];
+    minSeconds?: number;
+    maxSeconds?: number;
+    supportsVideoReferences?: boolean;
     supportsAdaptiveRatio: boolean;
     videoEditLocksAdaptiveRatio: boolean;
     videoEditLocksAdaptiveResolution: boolean;
@@ -61,6 +65,10 @@ export function resolveLocalVideoCapabilities(
     let videoEditLocksAdaptiveResolution = false;
     let supportsAudio = true;
     let maxImages: number | undefined;
+    let aspectRatios: string[] | undefined;
+    let minSeconds: number | undefined;
+    let maxSeconds: number | undefined;
+    let supportsVideoReferences: boolean | undefined;
     let defaultModes: ChannelVideoMode[] | null = null;
 
     if (
@@ -202,6 +210,10 @@ export function resolveLocalVideoCapabilities(
         if (explicit.videoEditLocksAdaptiveResolution !== undefined) videoEditLocksAdaptiveResolution = explicit.videoEditLocksAdaptiveResolution;
         if (explicit.supportsAudio !== undefined) supportsAudio = explicit.supportsAudio;
         if (explicit.maxImages !== undefined && explicit.maxImages > 0) maxImages = Math.floor(explicit.maxImages);
+        if (explicit.aspectRatios?.length) aspectRatios = [...new Set(explicit.aspectRatios.map((a) => String(a || "").trim().toLowerCase()).filter(Boolean))];
+        if (explicit.minSeconds !== undefined && explicit.minSeconds > 0) minSeconds = Math.floor(explicit.minSeconds);
+        if (explicit.maxSeconds !== undefined && explicit.maxSeconds > 0) maxSeconds = Math.floor(explicit.maxSeconds);
+        if (explicit.supportsVideoReferences !== undefined) supportsVideoReferences = explicit.supportsVideoReferences;
         if (explicit.modes?.includes("video_edit")) supportsVideoEdit = true;
     }
 
@@ -236,6 +248,10 @@ export function resolveLocalVideoCapabilities(
         supportsVideoEdit,
         resolutions,
         videoEditResolutions,
+        ...(aspectRatios?.length ? { aspectRatios } : {}),
+        ...(minSeconds !== undefined ? { minSeconds } : {}),
+        ...(maxSeconds !== undefined ? { maxSeconds } : {}),
+        ...(supportsVideoReferences !== undefined ? { supportsVideoReferences } : {}),
         supportsAdaptiveRatio,
         videoEditLocksAdaptiveRatio,
         videoEditLocksAdaptiveResolution,
@@ -322,12 +338,19 @@ export function resolveEffectiveLocalVideoParams(
     }
 
     const ratioLockedAdaptive = isEditMode && caps.videoEditLocksAdaptiveRatio;
+    const explicitFixedRatios = caps.aspectRatios?.filter((a) => a !== "adaptive" && a !== "auto");
+    const filteredStandardRatios = explicitFixedRatios?.length
+        ? STANDARD_RATIO_OPTIONS.filter((opt) => explicitFixedRatios.includes(opt.value.toLowerCase()))
+        : STANDARD_RATIO_OPTIONS;
+    const safeFixedRatios = filteredStandardRatios.length ? filteredStandardRatios : STANDARD_RATIO_OPTIONS;
+    const allowedFixedValues = safeFixedRatios.map((opt) => opt.value);
+    const defaultFixedRatio = allowedFixedValues.includes("16:9") ? "16:9" : (allowedFixedValues[0] || "16:9");
     const allowAdaptiveRatioOption = caps.supportsAdaptiveRatio || ratioLockedAdaptive;
     const ratioOptions = ratioLockedAdaptive
         ? [{ value: "adaptive", label: "自适应" }]
         : allowAdaptiveRatioOption
-          ? [{ value: "adaptive", label: "自适应" }, ...STANDARD_RATIO_OPTIONS]
-          : [...STANDARD_RATIO_OPTIONS];
+          ? [{ value: "adaptive", label: "自适应" }, ...safeFixedRatios]
+          : [...safeFixedRatios];
 
     const rawRatioAttr = String(config.videoAspectRatio || "").trim();
     const rawSizeAttr = String(config.size || "").trim();
@@ -341,13 +364,19 @@ export function resolveEffectiveLocalVideoParams(
         if (allowAdaptiveRatioOption) {
             selectedRatio = "adaptive";
         } else {
-            selectedRatio = "16:9";
-            if (rawRatioAttr === "adaptive") needsRepairPatch.videoAspectRatio = "16:9";
-            needsRepairPatch.size = resolution === "adaptive" ? "auto" : computeVideoSize(resolution, "16:9");
+            selectedRatio = defaultFixedRatio;
+            if (rawRatioAttr === "adaptive") needsRepairPatch.videoAspectRatio = selectedRatio;
+            needsRepairPatch.size = resolution === "adaptive" ? "auto" : computeVideoSize(resolution, selectedRatio);
         }
     } else {
         const inferred = inferVideoRatio(rawRatioAttr && rawRatioAttr !== "auto" ? rawRatioAttr : rawSizeAttr || "16:9");
-        selectedRatio = inferred === "auto" ? "16:9" : inferred;
+        if (inferred === "auto" || !allowedFixedValues.includes(inferred as (typeof allowedFixedValues)[number])) {
+            selectedRatio = defaultFixedRatio;
+            if (rawRatioAttr !== selectedRatio) needsRepairPatch.videoAspectRatio = selectedRatio;
+            needsRepairPatch.size = resolution === "adaptive" ? "auto" : computeVideoSize(resolution, selectedRatio);
+        } else {
+            selectedRatio = inferred;
+        }
     }
 
     if (needsRepairPatch.vquality && !needsRepairPatch.size && selectedRatio !== "adaptive") {

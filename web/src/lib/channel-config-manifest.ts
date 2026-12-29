@@ -9,6 +9,10 @@ export type ChannelVideoCapabilities = {
     supportsVideoEdit?: boolean;
     resolutions?: string[];
     videoEditResolutions?: string[];
+    aspectRatios?: string[];
+    minSeconds?: number;
+    maxSeconds?: number;
+    supportsVideoReferences?: boolean;
     supportsAdaptiveRatio?: boolean;
     videoEditLocksAdaptiveRatio?: boolean;
     videoEditLocksAdaptiveResolution?: boolean;

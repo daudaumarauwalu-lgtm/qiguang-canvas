@@ -16,8 +16,9 @@ import { listPromptLibrary, savePromptLibraryItem } from "@/services/api/prompt-
 import { useThemeStore } from "@/stores/use-theme-store";
 import { scheduleLegacyMediaSilentMigration } from "@/services/desktop-media-storage";
 import { seedMissingDesktopStateFilesFromExistingDb } from "@/services/desktop-state-mirror";
-import { fetchQiguangModelSquare, QIGUANG_CHANNEL_ID } from "@/lib/qiguang-relay-preset";
-import { useConfigStore, withLocalProxy } from "@/stores/use-config-store";
+import { QIGUANG_CHANNEL_ID } from "@/lib/qiguang-relay-preset";
+import { refreshQiguangModelSquareIntoStore } from "@/services/qiguang-model-sync";
+import { useConfigStore } from "@/stores/use-config-store";
 import { useQiguangBalanceStore } from "@/stores/use-qiguang-balance-store";
 import { useSettingsDialogStore } from "@/stores/use-settings-dialog-store";
 import { useVersionStore } from "@/stores/use-version-store";
@@ -75,27 +76,22 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
     }, [assetsHydrated, canvasHydrated]);
 
     useEffect(() => {
-        if (pricingSyncedRef.current) return;
         const runtime = window.desktopApi?.getRuntimeInfo?.();
         if (runtime?.isAutomationRun) return;
-        pricingSyncedRef.current = true;
-        const currentChannel = useConfigStore.getState().config.channels.find((ch) => ch.id === QIGUANG_CHANNEL_ID);
-        if (!currentChannel) return;
-        void fetchQiguangModelSquare(
-            currentChannel.baseUrl,
-            () => useConfigStore.getState().config.channels.find((ch) => ch.id === QIGUANG_CHANNEL_ID)?.models || [],
-            withLocalProxy,
-        )
-            .then((result) => {
-                useQiguangBalanceStore.getState().setRechargeWechat(result.rechargeWechat);
-                const latestChannels = useConfigStore.getState().config.channels;
-                if (!latestChannels.some((ch) => ch.id === QIGUANG_CHANNEL_ID)) return;
-                useConfigStore.getState().updateConfig(
-                    "channels",
-                    latestChannels.map((ch) => (ch.id === QIGUANG_CHANNEL_ID ? { ...ch, models: result.models } : ch)),
-                );
-            })
-            .catch(() => undefined);
+        if (!pricingSyncedRef.current) {
+            pricingSyncedRef.current = true;
+            void refreshQiguangModelSquareIntoStore();
+        }
+        const handleRefreshOnFocus = () => {
+            if (document.visibilityState === "hidden") return;
+            void refreshQiguangModelSquareIntoStore();
+        };
+        window.addEventListener("focus", handleRefreshOnFocus);
+        document.addEventListener("visibilitychange", handleRefreshOnFocus);
+        return () => {
+            window.removeEventListener("focus", handleRefreshOnFocus);
+            document.removeEventListener("visibilitychange", handleRefreshOnFocus);
+        };
     }, []);
 
     useEffect(() => {

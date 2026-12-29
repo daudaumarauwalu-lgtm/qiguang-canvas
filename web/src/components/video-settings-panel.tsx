@@ -6,7 +6,7 @@ import i18n from "@/i18n";
 import { ImageSettingsTheme } from "@/components/image-settings-panel";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { clampResolutionToAllowed, normalizeResolutionToken, resolveEffectiveLocalVideoParams } from "@/lib/local-video-capabilities";
-import { aspectRatioLabel, clampVideoSeconds, computeVideoSize, inferVideoRatio, parseVideoResolution, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions, videoSecondsRangeForModel } from "@/lib/media-size";
+import { aspectRatioLabel, computeVideoSize, inferVideoRatio, parseVideoResolution, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions, videoSecondsRangeForModel } from "@/lib/media-size";
 import { type AiConfig } from "@/stores/use-config-store";
 import { AspectRatioOptions } from "@/components/aspect-ratio-options";
 import { ParameterSlider } from "@/components/parameter-slider";
@@ -67,8 +67,19 @@ export function VideoSettingsPanel({ config, model: selectedModel, onConfigChang
             }
         }
     }, [config, localEffective, onConfigChange, onConfigPatch, synchronizeDefaults]);
-    const secondsRange = videoSecondsRangeForModel(targetModel);
-    const seconds = Number(clampVideoSeconds(config.videoSeconds || "6", secondsRange.max));
+    const fallbackSecondsRange = videoSecondsRangeForModel(targetModel);
+    const secondsRange = {
+        min: localEffective?.caps.minSeconds && localEffective.caps.minSeconds > 0 ? localEffective.caps.minSeconds : fallbackSecondsRange.min,
+        max: localEffective?.caps.maxSeconds && localEffective.caps.maxSeconds > 0 ? localEffective.caps.maxSeconds : fallbackSecondsRange.max,
+    };
+    const rawSec = Math.floor(Number(config.videoSeconds || "6") || 6);
+    const seconds = Math.max(secondsRange.min, Math.min(secondsRange.max, rawSec));
+    useEffect(() => {
+        if (!synchronizeDefaults) return;
+        if (config.videoSeconds && String(seconds) !== String(config.videoSeconds)) {
+            onConfigChange("videoSeconds", String(seconds), "resolved-default");
+        }
+    }, [config.videoSeconds, onConfigChange, seconds, synchronizeDefaults]);
     const effective = localEffective!;
     const { caps, videoMode, allowedResolutions, resolutionLockedAdaptive, resolution, ratioLockedAdaptive, ratioOptions, selectedRatio } = effective;
     const generateAudio = config.videoGenerateAudio !== "false";

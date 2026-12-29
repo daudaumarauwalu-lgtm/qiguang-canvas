@@ -10,6 +10,21 @@ import { scheduleQiguangBalanceRefresh } from "@/stores/use-qiguang-balance-stor
 import { outboundReferenceImageToDataUrl, outboundReferenceImageToFile } from "@/lib/outbound-image-slim";
 import { outboundReferenceVideoToFile } from "@/lib/outbound-video-slim";
 import { humanizeUpstreamRelayError, resolveQiguangReferenceUrl } from "./qiguang-media";
+import { refreshQiguangModelSquareIntoStore } from "@/services/qiguang-model-sync";
+
+const CAPABILITY_UNAVAILABLE_RE = /(?:is unavailable upstream|当前暂不支持.*(?:480p|720p|1080p|4k)|unsupported resolution|parameter_unavailable)/i;
+
+export function shouldForceRefreshCapabilities(error: unknown, message = ""): boolean {
+    if (axios.isAxiosError(error)) {
+        const hdr = error.response?.headers;
+        const capHdr = hdr && typeof hdr === "object" ? String((hdr as Record<string, unknown>)["x-qg-capability-updated"] ?? "") : "";
+        if (capHdr.trim() === "1") return true;
+        const data = error.response?.data as { error?: { code?: string; message?: string } } | undefined;
+        if (data?.error?.code === "parameter_unavailable") return true;
+        if (data?.error?.message && CAPABILITY_UNAVAILABLE_RE.test(data.error.message)) return true;
+    }
+    return Boolean(message && CAPABILITY_UNAVAILABLE_RE.test(message));
+}
 import { getMediaBlob, isMediaFetchAccessError, readMediaMeta, resolveMediaUrl, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import type { SegmentedDownloadProgress } from "@/services/segmented-media-download";
 import { canvasCloudMediaContentPathForStorageKey } from "@/services/canvas-cloud-media-identity";
@@ -700,7 +715,11 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
             scheduleQiguangBalanceRefresh();
             return { id: created.id, provider: "openai", model };
         } catch (error) {
-            throw new Error(readAxiosError(error, apiText("videoTaskCreateFailed")));
+            const msg = readAxiosError(error, apiText("videoTaskCreateFailed"));
+            if (shouldForceRefreshCapabilities(error, msg)) {
+                void refreshQiguangModelSquareIntoStore({ force: true });
+            }
+            throw new Error(msg);
         }
     }
 
