@@ -360,3 +360,152 @@ test("方案A：竖屏视频卡片重试播放/缓存失败/重试封面定位�
     assert.match(hoverSrc, /bottom-3 left-1\/2 z-20 -translate-x-1\/2[\s\S]*?>重试播放</);
     assert.match(recoverySrc, /data-recovery-variant="overlay"[\s\S]*?left-2\.5 top-2\.5 z-20 flex max-w-\[calc\(100%-64px\)\]/);
 });
+
+test("muse-video-2.0：隐藏声音开关、同步 supports_audio_control 且首包不发送 generate_audio", async (t) => {
+    const presetMod = await bundleTs("web/src/lib/qiguang-relay-preset.ts", "qg-muse-preset-");
+    const capMod = await bundleTs("web/src/lib/local-video-capabilities.ts", "qg-muse-cap-");
+    const videoMod = await bundleTs("web/src/services/api/video.ts", "qg-muse-video-");
+    const { scrubModelsManifest } = require(path.resolve("electron/agent-mcp-tools.cjs"));
+    t.after(() => {
+        presetMod.cleanup();
+        capMod.cleanup();
+        videoMod.cleanup();
+    });
+
+    // 1. Local fallback capabilities for muse-video-2.0 and aliases
+    for (const alias of ["muse-video-2.0", "muse-video-2.0-edit", "muse-video-2.0-extend", "muse"]) {
+        const caps = capMod.mod.resolveLocalVideoCapabilities(
+            {
+                channels: [
+                    {
+                        id: "qiguang-official",
+                        name: "栖光",
+                        enabled: true,
+                        baseUrl: "https://qiguanghuajing.org",
+                        apiKey: "sk",
+                        apiFormat: "openai",
+                        models: [{ id: `${alias}@稳定`, name: alias, capability: "video", protocol: "openai", selected: true }],
+                    },
+                ],
+                model: `qiguang-official::${alias}@稳定`,
+                videoModel: "",
+            },
+        );
+        assert.equal(caps.supportsAudio, false, alias);
+        assert.deepEqual(caps.resolutions, ["720"], alias);
+        assert.equal(caps.supportsAdaptiveRatio, false, alias);
+    }
+
+    // 2. Live /api/pricing sync respects supports_audio_control and forces false for muse-video-2.0
+    const parsed = presetMod.mod.parseQiguangPricingResponse({
+        success: true,
+        auto_groups: ["稳定"],
+        usable_group: { 稳定: "稳定" },
+        group_ratio: { 稳定: 1 },
+        data: [
+            {
+                model_name: "muse-video-2.0",
+                display_name: "Muse Video 2.0",
+                media_kind: "video",
+                enable_groups: ["稳定"],
+                resolutions: ["720p"],
+                aspect_ratios: ["16:9", "9:16"],
+                supports_references: true,
+                supports_video_references: true,
+                supports_video_edit: true,
+            },
+            {
+                model_name: "custom-muted-video",
+                display_name: "Custom Muted",
+                media_kind: "video",
+                enable_groups: ["稳定"],
+                resolutions: ["720p"],
+                supports_audio_control: false,
+            },
+            {
+                model_name: "custom-audio-video",
+                display_name: "Custom Audio",
+                media_kind: "video",
+                enable_groups: ["稳定"],
+                resolutions: ["720p"],
+                supports_audio_control: true,
+            },
+        ],
+    });
+    const museModel = parsed.models.find((m) => m.name === "muse-video-2.0");
+    assert.equal(museModel.videoCapabilities.supportsAudio, false);
+    assert.equal(parsed.models.find((m) => m.name === "custom-muted-video").videoCapabilities.supportsAudio, false);
+    assert.equal(parsed.models.find((m) => m.name === "custom-audio-video").videoCapabilities.supportsAudio, true);
+
+    // 3. MCP scrubModelsManifest exposes supportsAudio: false for muse-video-2.0
+    const scrubbed = scrubModelsManifest(
+        {
+            channels: [
+                {
+                    id: "qiguang-official",
+                    name: "栖光",
+                    enabled: true,
+                    baseUrl: "https://qiguanghuajing.org",
+                    apiKey: "sk-secret",
+                    apiFormat: "openai",
+                    models: [{ id: "muse-video-2.0@稳定", name: "muse-video-2.0", capability: "video", protocol: "openai", selected: true }],
+                },
+            ],
+        },
+        {},
+    );
+    const mcpMuse = scrubbed.models.find((m) => m.modelName === "muse-video-2.0");
+    assert.equal(mcpMuse.videoCapabilities.supportsAudio, false);
+    assert.deepEqual(mcpMuse.videoCapabilities.resolutions, ["720"]);
+    assert.equal(mcpMuse.videoCapabilities.supportsAdaptiveRatio, false);
+
+    // 4. First wire payload for muse-video-2.0 NEVER contains generate_audio (whether true or false)
+    const sentBodies = [];
+    const srv = http.createServer(async (req, res) => {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        sentBodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ id: `muse_ok_${sentBodies.length}`, status: "queued" }));
+    });
+    await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+    t.after(() => {
+        srv.closeAllConnections?.();
+        srv.close();
+    });
+    const baseUrl = `http://127.0.0.1:${srv.address().port}`;
+    for (const audioFlag of ["true", "false"]) {
+        await videoMod.mod.createVideoGenerationTask(
+            {
+                channelMode: "local",
+                baseUrl,
+                apiKey: "sk-qg",
+                apiFormat: "openai",
+                model: "qiguang-official::muse-video-2.0@稳定",
+                videoModel: "qiguang-official::muse-video-2.0@稳定",
+                videoMode: "reference",
+                vquality: "720",
+                videoAspectRatio: "16:9",
+                size: "1280x720",
+                videoSeconds: "5",
+                videoGenerateAudio: audioFlag,
+                channels: [{ id: "qiguang-official", name: "栖光", enabled: true, baseUrl, apiKey: "sk-qg", apiFormat: "openai", models: [museModel] }],
+                models: [],
+            },
+            "muse 隐藏声音开关测试",
+            [],
+        );
+    }
+    assert.equal(sentBodies.length, 2);
+    for (const b of sentBodies) {
+        assert.equal("generate_audio" in b, false);
+        assert.equal("sound" in b, false);
+        assert.equal("audio" in b, false);
+    }
+
+    // 5. UI hides audio toggle and status bar audio label when caps.supportsAudio === false
+    const panelSrc = fs.readFileSync(path.resolve("web/src/components/video-settings-panel.tsx"), "utf8");
+    const popoverSrc = fs.readFileSync(path.resolve("web/src/components/canvas/canvas-video-settings-popover.tsx"), "utf8");
+    assert.match(panelSrc, /\{caps\.supportsAudio \? \(\s*<AudioToggleSlider/);
+    assert.match(popoverSrc, /localParams\?\.caps\.supportsAudio !== false \? \[audioLabel\] : \[\]/);
+});

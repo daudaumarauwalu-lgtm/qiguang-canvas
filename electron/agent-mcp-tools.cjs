@@ -133,6 +133,13 @@ function inferModelVideoCapabilities(model) {
         supportsVideoEdit = true;
         videoEditResolutions = ["480", "720"];
         videoEditLocksAdaptiveRatio = false;
+    } else if (rawName === "muse-video-2.0" || rawName === "muse-video-2.0-edit" || rawName === "muse-video-2.0-extend" || rawName === "muse") {
+        resolutions = ["720"];
+        supportsAdaptiveRatio = false;
+        supportsVideoEdit = true;
+        videoEditResolutions = ["720"];
+        videoEditLocksAdaptiveRatio = false;
+        supportsAudio = false;
     } else if (rawName.startsWith("happywan")) {
         resolutions = ["480", "720", "1080"];
         supportsAdaptiveRatio = false;

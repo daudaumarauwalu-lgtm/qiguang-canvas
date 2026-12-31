@@ -52,6 +52,7 @@ export type QiguangPricingModelItem = {
     supports_references?: boolean;
     supports_video_references?: boolean;
     supports_video_edit?: boolean;
+    supports_audio_control?: boolean;
     max_images?: number;
 };
 
@@ -563,6 +564,7 @@ function extractLiveVideoCapabilities(item: QiguangPricingModelItem, modelName: 
         (Array.isArray(item.resolutions) && item.resolutions.length > 0) ||
         Array.isArray(item.aspect_ratios) ||
         typeof item.supports_video_edit === "boolean" ||
+        typeof item.supports_audio_control === "boolean" ||
         typeof item.supports_references === "boolean" ||
         typeof item.supports_video_references === "boolean" ||
         (typeof item.min_seconds === "number" && item.min_seconds > 0) ||
@@ -593,6 +595,9 @@ function extractLiveVideoCapabilities(item: QiguangPricingModelItem, modelName: 
     if (typeof item.supports_video_references === "boolean") {
         caps.supportsVideoReferences = item.supports_video_references;
     }
+    if (typeof item.supports_audio_control === "boolean") {
+        caps.supportsAudio = item.supports_audio_control;
+    }
     if (typeof item.supports_video_edit === "boolean") {
         caps.supportsVideoEdit = item.supports_video_edit;
         if (item.supports_video_edit) {
@@ -616,6 +621,13 @@ function extractLiveVideoCapabilities(item: QiguangPricingModelItem, modelName: 
         const modes: ChannelVideoMode[] = limitTwoImages ? ["frames"] : ["frames", "reference"];
         if (limitTwoImages) caps.maxImages = 2;
         caps.modes = modes;
+    } else if (mLow === "muse-video-2.0" || mLow === "muse-video-2.0-edit" || mLow === "muse-video-2.0-extend" || mLow === "muse") {
+        caps.supportsAudio = false;
+        caps.supportsAdaptiveRatio = false;
+        caps.supportsVideoEdit = true;
+        caps.videoEditResolutions = ["720"];
+        caps.videoEditLocksAdaptiveRatio = false;
+        caps.modes = ["frames", "reference", "video_edit"];
     } else if (mLow.startsWith("happywan")) {
         caps.modes = ["reference"];
         caps.supportsVideoEdit = false;

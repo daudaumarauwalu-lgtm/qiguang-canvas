@@ -486,6 +486,7 @@ function isUnsupportedAudioParamError(error: unknown): boolean {
           })();
     const detail = `${raw} ${error.message || ""}`;
     if (/does\s+not\s+support\s+these\s+generation\s+controls/i.test(detail)) return true;
+    if (/unsupported\s+field\s*:\s*(?:generate_audio|generateAudio|enable_audio|sound|audio)/i.test(detail)) return true;
     if (status === 502) return false;
     if (!/(generate_audio|generateAudio|enable_audio|\bsound\b|\baudio\b)/i.test(detail)) return false;
     return /(unknown|invalid|unsupported|unexpected|not\s+allowed|additional|unrecognized|extra\s+inputs|cannot\s+find|no\s+such|不允许|不支持|未知)/i.test(detail);
@@ -780,19 +781,23 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     };
     try {
         let created: VideoResponse;
-        try {
-            created = await submitForm("full");
-        } catch (firstError) {
-            if (!isUnsupportedAudioParamError(firstError)) throw firstError;
-            if (Object.keys(audioFields).length > 1) {
-                try {
-                    created = await submitForm("standard");
-                } catch (secondError) {
-                    if (!isUnsupportedAudioParamError(secondError)) throw secondError;
+        if (!caps.supportsAudio) {
+            created = await submitForm("none");
+        } else {
+            try {
+                created = await submitForm("full");
+            } catch (firstError) {
+                if (!isUnsupportedAudioParamError(firstError)) throw firstError;
+                if (Object.keys(audioFields).length > 1) {
+                    try {
+                        created = await submitForm("standard");
+                    } catch (secondError) {
+                        if (!isUnsupportedAudioParamError(secondError)) throw secondError;
+                        created = await submitForm("none");
+                    }
+                } else {
                     created = await submitForm("none");
                 }
-            } else {
-                created = await submitForm("none");
             }
         }
         if (!created.id) throw new Error(apiText("noVideoTaskId"));

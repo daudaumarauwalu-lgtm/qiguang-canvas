@@ -132,12 +132,13 @@ export function resolveLocalVideoCapabilities(
         supportsAdaptiveRatio = false;
         supportsVideoEdit = false;
         defaultModes = ["reference"];
-    } else if (rawName === "muse-video-2.0" || rawName === "muse-video-2.0-edit" || rawName === "muse-video-2.0-extend") {
+    } else if (rawName === "muse-video-2.0" || rawName === "muse-video-2.0-edit" || rawName === "muse-video-2.0-extend" || rawName === "muse") {
         resolutions = ["720"];
         supportsAdaptiveRatio = false;
         supportsVideoEdit = true;
         videoEditResolutions = ["720"];
         videoEditLocksAdaptiveRatio = false;
+        supportsAudio = false;
         defaultModes = ["frames", "reference", "video_edit"];
     } else if (rawName === "kling-4.5-1080") {
         resolutions = ["1080"];
