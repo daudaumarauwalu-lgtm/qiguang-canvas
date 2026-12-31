@@ -37,7 +37,7 @@
 </p>
 
 - 🎬 **直接下载高清视频教程（29.6 MB，1080p）**：[栖光画境-新手详细视频教程.mp4](https://github.com/daudaumarauwalu-lgtm/qiguang-canvas/releases/download/v1.0.2/qiguang-canvas-tutorial-v1.0.2.mp4)
-- 📦 **下载最新 Windows / macOS 桌面版**：[前往 Releases 下载最新版（v1.0.14+）](https://github.com/daudaumarauwalu-lgtm/qiguang-canvas/releases/latest)
+- 📦 **下载最新 Windows / macOS 桌面版**：[前往 Releases 下载最新版（v1.0.15+）](https://github.com/daudaumarauwalu-lgtm/qiguang-canvas/releases/latest)
 
 ---
 
@@ -99,6 +99,7 @@
 | `happywan` | 首尾帧 / 全能参考 | 480p / 720p / 1080p | 不支持 | 4–45s | 支持 | 万相，支持参考视频/图/音频（无视频编辑） |
 | `happywan-nv` | 首尾帧 / 全能参考 | 480p / 720p / 1080p | 不支持 | 4–45s | 支持 | 万相，不支持参考视频（无视频编辑） |
 | `happywan-fixed-nv` | 首尾帧 / 全能参考 | 480p / 720p / 1080p | 不支持 | 4–45s | 支持 | 万相按条计费版（无视频编辑） |
+| `muse-video-2.0` | 首尾帧 / 全能参考 / **视频编辑** | 720p | 不支持 | 4–60s | 不显示（默认自带原声） | Meta Muse Video 2.0，编辑与续写为 4–30s，不支持关闭声音 |
 
 > 第三方自定义模型可在配置单 `.json` 中通过 `videoCapabilities` 声明是否支持「视频编辑（`video_edit`）」与「自适应比例（`adaptive`）」，详见 [配置单编写说明](examples/配置单编写说明.md)。
 
